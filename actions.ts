@@ -12,7 +12,7 @@ import {
   restorePrevNodes, saveNodes, setDevice, setServiceUp,
 } from "./kv.ts";
 import { DEFAULT_FORMAT, DEFAULT_FORMAT_TAGS } from "./formats.ts";
-import { sendMail } from "./mail.ts";
+import { sendMail, sendQuarterCodeEmail } from "./mail.ts";
 
 export interface ActionResult {
   ok: boolean;
@@ -113,6 +113,13 @@ export async function runAction(action: string, f: FormData): Promise<ActionResu
       );
       return r.ok
         ? { ok: true, msg: "测试邮件已发送,请查收(含垃圾箱)" }
+        : { ok: false, msg: "发送失败: " + (r.error ?? "未知错误") };
+    }
+
+    case "resendquarter": {
+      const r = await sendQuarterCodeEmail();
+      return r.ok
+        ? { ok: true, msg: "本季度 access code 邮件已发送,请查收(含垃圾箱)" }
         : { ok: false, msg: "发送失败: " + (r.error ?? "未知错误") };
     }
   }

@@ -2,7 +2,7 @@
 
 import { ADMIN_EMAIL, MAIL_FROM, RESEND_API_KEY, SEED } from "./config.ts";
 import { currentQuarter, quarterCodes } from "./auth.ts";
-import { claimQuarterFlag } from "./kv.ts";
+import { claimQuarterFlag, isQuarterSent } from "./kv.ts";
 
 export async function sendMail(subject: string, text: string): Promise<{ ok: boolean; error?: string }> {
   if (!RESEND_API_KEY) return { ok: false, error: "未设置 RESEND_API_KEY" };
@@ -29,6 +29,29 @@ export async function maybeSendQuarterEmail(): Promise<void> {
   if (!SEED || !RESEND_API_KEY || !ADMIN_EMAIL) return;
   const q = currentQuarter();
   if (!(await claimQuarterFlag(q))) return; // 已发过或被别的请求抢先
-  const codes = await quarterCodes(q);
-  await sendMail(`订阅管理 - ${q} 登录码`, `本季(${q})登录码,任一可登录后台:\n\n${codes.join("\n")}`);
+  const r = await sendQuarterCodeEmail(q);
+  if (!r.ok) console.error(`[mail] 季度码邮件发送失败(${q}):`, r.error);
+}
+
+export async function sendQuarterCodeEmail(
+  quarter: string = currentQuarter(),
+): Promise<{ ok: boolean; error?: string }> {
+  const codes = await quarterCodes(quarter);
+  return await sendMail(
+    `订阅管理 - ${quarter} 登录码`,
+    `本季(${quarter})登录码,任一可登录后台:\n\n${codes.join("\n")}`,
+  );
+}
+
+export async function quarterMailStatus() {
+  const q = currentQuarter();
+  return {
+    quarter: q,
+    sent: await isQuarterSent(q),
+    configured: !!SEED && !!RESEND_API_KEY && !!ADMIN_EMAIL,
+    adminEmail: ADMIN_EMAIL || "",
+    mailFrom: MAIL_FROM,
+    hasSeed: !!SEED,
+    hasResendKey: !!RESEND_API_KEY,
+  };
 }

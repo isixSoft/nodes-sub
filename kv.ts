@@ -155,6 +155,10 @@ export async function claimQuarterFlag(quarter: string): Promise<boolean> {
   return r.ok;
 }
 
+export async function isQuarterSent(quarter: string): Promise<boolean> {
+  return (await kv.get(["sent", quarter])).value === true;
+}
+
 // ---------- 服务开关(Up / Down) ----------
 //
 // 关掉之后订阅链接一律 404,**而且是跟"链接写错了"一模一样的 404** —— 从外面看不出

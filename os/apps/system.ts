@@ -9,6 +9,7 @@
 import { escapeHtml } from "../../ui.ts";
 import { ADMIN_EMAIL, MAIL_FROM, NODE_CAP, NODE_HISTORY } from "../../config.ts";
 import { getNodes, getNodesUpdated, getServiceState, listDevices } from "../../kv.ts";
+import { quarterMailStatus } from "../../mail.ts";
 import { computeNodeStats } from "../../node-stats.ts";
 import { ALL_PROTOS } from "../../formats.ts";
 import { dbEnabled } from "../../db.ts";
@@ -25,11 +26,12 @@ const PROTO_COLOR: Record<string, string> = {
 };
 
 export async function systemApp(origin: string): Promise<string> {
-  const [nodes, updated, devices, svc] = await Promise.all([
+  const [nodes, updated, devices, svc, mail] = await Promise.all([
     getNodes(),
     getNodesUpdated(),
     listDevices(),
     getServiceState(),
+    quarterMailStatus(),
   ]);
   const stats = computeNodeStats(nodes);
   const stale = updated > 0 && Date.now() - updated > 24 * 3600 * 1000;
@@ -133,6 +135,22 @@ ${
     ADMIN_EMAIL
       ? `发往 ${escapeHtml(ADMIN_EMAIL)},收不到记得翻一下垃圾箱`
       : `没设置 ADMIN_EMAIL,发不了`
+  }</span>
+</form>
+
+<h4>季度 Access Code 邮件</h4>
+<div class="sub" style="margin:0 0 8px">
+  当前季度 <b>${escapeHtml(mail.quarter)}</b> ·
+  自动发送标记: ${mail.sent ? '<span class="dot ok"></span>已标记' : '<span class="dot off"></span><span class="muted">未标记</span>'} ·
+  配置: ${mail.configured ? '<span class="dot ok"></span>齐全' : '<span class="dot off"></span><span class="muted">不完整</span>'}
+</div>
+<form data-os class="row">
+  <input type="hidden" name="action" value="resendquarter">
+  <button class="btn"${mail.configured ? "" : " disabled"}>重发本季度 Access Code</button>
+  <span class="sub" style="margin:0">${
+    mail.configured
+      ? `会重新发送 ${escapeHtml(mail.quarter)} 的 10 个 8 位码到 ${escapeHtml(mail.adminEmail)}`
+      : `需要 SEED / RESEND_API_KEY / ADMIN_EMAIL 都配置好`
   }</span>
 </form>`;
 }
