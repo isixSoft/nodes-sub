@@ -12,6 +12,7 @@ import { handleTools } from "./routes/tools.ts";
 import { handlePush } from "./routes/push.ts";
 import { handleSwitch } from "./routes/switch.ts";
 import { handleFreeAdmin, handleFreePool, handleFreeVerify } from "./routes/free.ts";
+import { handleConfig } from "./routes/config.ts";
 import { harvestAll } from "./free/harvest.ts";
 import { freeStoreEnabled, prune } from "./free/store.ts";
 
@@ -59,6 +60,9 @@ Deno.serve(async (req: Request) => {
   if (path === "/switch") {
     return await handleSwitch(req);
   }
+
+  // Spigot 客户端用季度 access code 换配置（白名单字段）
+  if (path === "/config") return await handleConfig(req);
 
   // 免费节点池:后台面板 + 手动抓取
   if (path === ADMIN_PATH + "/free" || path.startsWith(ADMIN_PATH + "/free/")) {
