@@ -607,6 +607,10 @@ export function dashboardPage(opts: {
         <form method="post"><input type="hidden" name="action" value="testmail">
           <div class="row"><button class="ghost">发送测试邮件</button>
             <span class="sub">发送到 ${escapeHtml(ADMIN_EMAIL || "(未设置 ADMIN_EMAIL)")}</span></div></form>
+        <h2 style="margin-top:18px">季度 Access Code 邮件</h2>
+        <form method="post"><input type="hidden" name="action" value="resendquarter">
+          <div class="row"><button class="ghost">重发本季度 Access Code</button>
+            <span class="sub">重新发送当前季度 10 个 8 位码到 ${escapeHtml(ADMIN_EMAIL || "(未设置 ADMIN_EMAIL)")}</span></div></form>
       </section>
 
   </div>
