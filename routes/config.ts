@@ -42,6 +42,36 @@ function rateLimited(ip: string): boolean {
   return e.n > 20;
 }
 
+function envInt(name: string, fallback: number): number {
+  const raw = Deno.env.get(name);
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function envBool(name: string, fallback: boolean): boolean {
+  const raw = Deno.env.get(name);
+  if (!raw) return fallback;
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  return fallback;
+}
+
+function configFromEnv(req: Request) {
+  const pushKey = Deno.env.get("PUSH_KEY") ?? "";
+  if (!pushKey) return null;
+  const url = new URL(req.url);
+  const pushUrl = Deno.env.get("PUSH_URL") ?? `${url.origin}/push`;
+  return {
+    pushUrl,
+    pushKey,
+    maxNodes: envInt("SPIGOT_MAX_NODES", 100),
+    maxDelay: envInt("SPIGOT_MAX_DELAY", 800),
+    minKeep: envInt("SPIGOT_MIN_KEEP", 10),
+    geoipStrict: envBool("SPIGOT_GEOIP_STRICT", false),
+  };
+}
+
 export async function handleConfig(req: Request): Promise<Response> {
   if (req.method !== "POST") {
     return new Response(null, { status: 405, headers: { allow: "POST" } });
@@ -74,29 +104,33 @@ export async function handleConfig(req: Request): Promise<Response> {
   }
 
   const sql = getSql();
-  if (!sql) return json({ error: "unavailable" }, 503);
-
-  try {
-    const rows = await sql`
-      SELECT push_url, push_key, max_nodes, max_delay, min_keep, geoip_strict
-      FROM spigot_config
-      WHERE singleton = true
-      LIMIT 1
-    `;
-    const row = rows[0];
-    if (!row) return json({ error: "unavailable" }, 503);
-
-    // 只回白名单字段；updated_at 等内部字段不泄露。
-    return json({
-      pushUrl: row.push_url,
-      pushKey: row.push_key,
-      maxNodes: row.max_nodes,
-      maxDelay: row.max_delay,
-      minKeep: row.min_keep,
-      geoipStrict: row.geoip_strict,
-    });
-  } catch {
-    // 不打印 code/异常体/响应体。
-    return json({ error: "unavailable" }, 503);
+  if (sql) {
+    try {
+      const rows = await sql`
+        SELECT push_url, push_key, max_nodes, max_delay, min_keep, geoip_strict
+        FROM spigot_config
+        WHERE singleton = true
+        LIMIT 1
+      `;
+      const row = rows[0];
+      if (row) {
+        // 只回白名单字段；updated_at 等内部字段不泄露。
+        return json({
+          pushUrl: row.push_url,
+          pushKey: row.push_key,
+          maxNodes: row.max_nodes,
+          maxDelay: row.max_delay,
+          minKeep: row.min_keep,
+          geoipStrict: row.geoip_strict,
+        });
+      }
+    } catch {
+      // DB 不可用时回退到环境变量配置。
+    }
   }
+
+  // 无 DB 行/无 DB 时回退：直接使用服务端已有 PUSH_KEY，不要求再手工复制到表里。
+  const fallback = configFromEnv(req);
+  if (!fallback) return json({ error: "unavailable" }, 503);
+  return json(fallback);
 }
