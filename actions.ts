@@ -14,6 +14,7 @@ import {
 import { DEFAULT_FORMAT, DEFAULT_FORMAT_TAGS } from "./formats.ts";
 import { sendMail, sendQuarterCodeEmail } from "./mail.ts";
 import { importKvToNeon, neonKvStatus } from "./store_migrate.ts";
+import { getSettingsStatus, importEnvSettingsToNeon } from "./settings.ts";
 
 export interface ActionResult {
   ok: boolean;
@@ -132,6 +133,22 @@ export async function runAction(action: string, f: FormData): Promise<ActionResu
     case "kvstatus": {
       try {
         return { ok: true, msg: await neonKvStatus() };
+      } catch (e) {
+        return { ok: false, msg: "查询失败: " + (e instanceof Error ? e.message : String(e)) };
+      }
+    }
+
+    case "importsettings": {
+      try {
+        return await importEnvSettingsToNeon();
+      } catch (e) {
+        return { ok: false, msg: "导入失败: " + (e instanceof Error ? e.message : String(e)) };
+      }
+    }
+
+    case "settingsstatus": {
+      try {
+        return await getSettingsStatus();
       } catch (e) {
         return { ok: false, msg: "查询失败: " + (e instanceof Error ? e.message : String(e)) };
       }

@@ -7,7 +7,7 @@
 // 这一页只读,不做任何变更(除了发一封测试邮件),所以没有"未保存"的概念。
 
 import { escapeHtml } from "../../ui.ts";
-import { ADMIN_EMAIL, MAIL_FROM, NODE_CAP, NODE_HISTORY } from "../../config.ts";
+import { NODE_CAP, NODE_HISTORY } from "../../config.ts";
 import { getNodes, getNodesUpdated, getServiceState, listDevices } from "../../kv.ts";
 import { quarterMailStatus } from "../../mail.ts";
 import { computeNodeStats } from "../../node-stats.ts";
@@ -122,19 +122,19 @@ ${
   <tr><td>Neon(日志归档)</td><td>${dot(dbEnabled, "已连接", "未配置 DATABASE_URL,访问日志只留 KV 里最近约 100 条")}</td></tr>
   <tr><td>Neon(免费节点池)</td><td>${dot(freeStoreEnabled, "已连接", "未配置 DATABASE_URL,抓取能跑但不落库")}</td></tr>
   <tr><td>邮件(Resend)</td><td>${
-    dot(!!ADMIN_EMAIL, `发往 ${escapeHtml(ADMIN_EMAIL)}`, "未设置 ADMIN_EMAIL,换季发码邮件不会发出")
+    dot(!!mail.adminEmail, `发往 ${escapeHtml(mail.adminEmail)}`, "未配置 mail.adminEmail,换季发码邮件不会发出")
   }</td></tr>
-  <tr><td>发件地址</td><td class="mono">${escapeHtml(MAIL_FROM)}</td></tr>
+  <tr><td>发件地址</td><td class="mono">${escapeHtml(mail.mailFrom)}</td></tr>
 </table>
 
 <h4>邮件测试</h4>
 <form data-os class="row">
   <input type="hidden" name="action" value="testmail">
-  <button class="btn"${ADMIN_EMAIL ? "" : " disabled"}>发送测试邮件</button>
+  <button class="btn"${mail.adminEmail ? "" : " disabled"}>发送测试邮件</button>
   <span class="sub" style="margin:0">${
-    ADMIN_EMAIL
-      ? `发往 ${escapeHtml(ADMIN_EMAIL)},收不到记得翻一下垃圾箱`
-      : `没设置 ADMIN_EMAIL,发不了`
+    mail.adminEmail
+      ? `发往 ${escapeHtml(mail.adminEmail)},收不到记得翻一下垃圾箱`
+      : `没配置 mail.adminEmail,发不了`
   }</span>
 </form>
 
@@ -150,11 +150,24 @@ ${
   <span class="sub" style="margin:0">${
     mail.configured
       ? `会重新发送 ${escapeHtml(mail.quarter)} 的 10 个 8 位码到 ${escapeHtml(mail.adminEmail)}`
-      : `需要 SEED / RESEND_API_KEY / ADMIN_EMAIL 都配置好`
+      : `需要 SEED / RESEND_API_KEY / mail.adminEmail 都配置好`
   }</span>
 </form>
 
-<h4>KV 迁移到 Neon</h4>
+<h4>配置迁移到 Neon（替代 Deno 环境变量）</h4>
+<div class="sub" style="margin:0 0 8px">把当前 Deno 环境变量（SEED/PUSH_KEY/RESEND_API_KEY/ADMIN_EMAIL/MAIL_FROM/PUSH_URL/SPIGOT_*）导入 Neon 的 <code>app_settings</code> 表。之后运行时优先读 Neon；可逐步清理 Deno env，只保留 <code>DATABASE_URL</code>。</div>
+<div class="row" style="gap:8px;flex-wrap:wrap">
+  <form data-os class="row" style="margin:0">
+    <input type="hidden" name="action" value="importsettings">
+    <button class="btn">导入环境变量配置 → Neon</button>
+  </form>
+  <form data-os class="row" style="margin:0">
+    <input type="hidden" name="action" value="settingsstatus">
+    <button class="btn ghost">查看配置状态</button>
+  </form>
+</div>
+
+<h4>KV 数据迁移到 Neon</h4>
 <div class="sub" style="margin:0 0 8px">把 Deno KV 里的设备/节点/服务状态/邮件标记/日志缓冲导入 Neon（可重复执行）。不会删除 KV 原数据。</div>
 <div class="row" style="gap:8px;flex-wrap:wrap">
   <form data-os class="row" style="margin:0">
@@ -163,7 +176,7 @@ ${
   </form>
   <form data-os class="row" style="margin:0">
     <input type="hidden" name="action" value="kvstatus">
-    <button class="btn ghost">查看 Neon 状态</button>
+    <button class="btn ghost">查看 Neon 数据状态</button>
   </form>
 </div>`;
 }

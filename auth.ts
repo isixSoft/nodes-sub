@@ -1,6 +1,6 @@
-// auth.ts — 登录码的派生与验证。登录逻辑只动这里。
+// auth.ts — 登录码生成与验证。登录逻辑只在这里。
 
-import { SEED } from "./config.ts";
+import { getAppSettings } from "./settings.ts";
 
 const CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 去掉易混字符 I/O/0/1
 
@@ -8,13 +8,18 @@ export function currentQuarter(d = new Date()): string {
   return `${d.getUTCFullYear()}-Q${Math.floor(d.getUTCMonth() / 3) + 1}`;
 }
 
-// 种子 + 季度 → 派生 10 串登录码(同季度恒定,换季自动全变)
+async function getSeed(): Promise<string> {
+  return (await getAppSettings()).seed;
+}
+
+// SEED + 季度 → 固定 10 个登录码（同季度恒定，不用存库）
 export async function quarterCodes(quarter: string = currentQuarter()): Promise<string[]> {
+  const seed = await getSeed();
   const codes: string[] = [];
   for (let i = 0; i < 10; i++) {
     const buf = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(`${SEED}::${quarter}::${i}`),
+      new TextEncoder().encode(`${seed}::${quarter}::${i}`),
     );
     const bytes = new Uint8Array(buf);
     let code = "";
@@ -24,15 +29,17 @@ export async function quarterCodes(quarter: string = currentQuarter()): Promise<
   return codes;
 }
 
-// 验证一个码是否为当季有效码
+// 验证一个码是否为本季有效码
 export async function isValidCode(code: string): Promise<boolean> {
-  if (!SEED || !code) return false;
+  const seed = await getSeed();
+  if (!seed || !code) return false;
   return (await quarterCodes()).includes(code);
 }
 
-// 验证种子(应急入口用)
-export function isValidSeed(seed: string): boolean {
-  return !!SEED && seed === SEED;
+// 验证种子（应急后门）
+export async function isValidSeed(seed: string): Promise<boolean> {
+  const real = await getSeed();
+  return !!real && seed === real;
 }
 
 // 从请求 cookie 取登录态并验证

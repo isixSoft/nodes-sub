@@ -7,6 +7,7 @@
 
 import { neon } from "jsr:@neon/serverless";
 import { isValidCode } from "../auth.ts";
+import { getAppSettings } from "../settings.ts";
 
 /** 与 auth.ts 的 CHARS 对齐：8 位，去掉 I/O/0/1。 */
 const CODE_RE = /^[A-HJ-NP-Z2-9]{8}$/;
@@ -20,17 +21,14 @@ const json = (body: unknown, status = 200) =>
     },
   });
 
-/** 延迟取连接串；没有 DATABASE_URL 时干净返回 503，不在模块加载时炸。 */
 function getSql() {
   const url = Deno.env.get("DATABASE_URL");
   // deno-lint-ignore no-explicit-any
   return url ? (neon(url) as any) : null;
 }
 
-// 进程内 best-effort 限流。Deno Deploy 多 isolate 时不保证全局精确，
-// 但足以挡住单 isolate 的暴力尝试；要严格全局限流需用 Deno KV/Upstash。
+// 进程内 best-effort 限流。
 const hits = new Map<string, { n: number; at: number }>();
-
 function rateLimited(ip: string): boolean {
   const now = Date.now();
   const e = hits.get(ip);
@@ -42,33 +40,17 @@ function rateLimited(ip: string): boolean {
   return e.n > 20;
 }
 
-function envInt(name: string, fallback: number): number {
-  const raw = Deno.env.get(name);
-  if (!raw) return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function envBool(name: string, fallback: boolean): boolean {
-  const raw = Deno.env.get(name);
-  if (!raw) return fallback;
-  if (raw === "true" || raw === "1") return true;
-  if (raw === "false" || raw === "0") return false;
-  return fallback;
-}
-
-function configFromEnv(req: Request) {
-  const pushKey = Deno.env.get("PUSH_KEY") ?? "";
-  if (!pushKey) return null;
+function configFromSettings(s: Awaited<ReturnType<typeof getAppSettings>>, req: Request) {
+  if (!s.pushKey) return null;
   const url = new URL(req.url);
-  const pushUrl = Deno.env.get("PUSH_URL") ?? `${url.origin}/push`;
+  const pushUrl = s.pushUrl || `${url.origin}/push`;
   return {
     pushUrl,
-    pushKey,
-    maxNodes: envInt("SPIGOT_MAX_NODES", 100),
-    maxDelay: envInt("SPIGOT_MAX_DELAY", 800),
-    minKeep: envInt("SPIGOT_MIN_KEEP", 10),
-    geoipStrict: envBool("SPIGOT_GEOIP_STRICT", false),
+    pushKey: s.pushKey,
+    maxNodes: s.spigotMaxNodes,
+    maxDelay: s.spigotMaxDelay,
+    minKeep: s.spigotMinKeep,
+    geoipStrict: s.spigotGeoipStrict,
   };
 }
 
@@ -103,6 +85,7 @@ export async function handleConfig(req: Request): Promise<Response> {
     return json({ error: "unavailable" }, 503);
   }
 
+  // 1) 兼容旧的 spigot_config 表（若存在且有数据）
   const sql = getSql();
   if (sql) {
     try {
@@ -113,8 +96,7 @@ export async function handleConfig(req: Request): Promise<Response> {
         LIMIT 1
       `;
       const row = rows[0];
-      if (row) {
-        // 只回白名单字段；updated_at 等内部字段不泄露。
+      if (row && row.push_key) {
         return json({
           pushUrl: row.push_url,
           pushKey: row.push_key,
@@ -125,12 +107,13 @@ export async function handleConfig(req: Request): Promise<Response> {
         });
       }
     } catch {
-      // DB 不可用时回退到环境变量配置。
+      // DB 不可用/表不存在时回退到 app_settings。
     }
   }
 
-  // 无 DB 行/无 DB 时回退：直接使用服务端已有 PUSH_KEY，不要求再手工复制到表里。
-  const fallback = configFromEnv(req);
+  // 2) 主路径：Neon app_settings（回退 env 由 settings.ts 处理）
+  const s = await getAppSettings();
+  const fallback = configFromSettings(s, req);
   if (!fallback) return json({ error: "unavailable" }, 503);
   return json(fallback);
 }

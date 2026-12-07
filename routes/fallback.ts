@@ -6,7 +6,7 @@ import { codesPage, html, seedPage } from "../ui.ts";
 export async function handleFallback(req: Request): Promise<Response> {
   if (req.method === "POST") {
     const f = await req.formData();
-    if (isValidSeed(String(f.get("seed") ?? ""))) {
+    if (await isValidSeed(String(f.get("seed") ?? ""))) {
       const q = currentQuarter();
       return html(codesPage(q, await quarterCodes(q)));
     }

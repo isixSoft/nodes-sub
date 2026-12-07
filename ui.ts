@@ -2,7 +2,6 @@
 // 视觉主题:Modernist(米色底 + 红色强调色 + Archivo 字体 + 零圆角 + 顶部横向导航)。
 // 架构不变:服务端渲染(form POST + 303 redirect),没有改成 SPA。
 
-import { ADMIN_EMAIL } from "./config.ts";
 import type { Device, DeviceHit } from "./kv.ts";
 import { metaOf } from "./clients.ts";
 import { appleHintOf, parseOs, parseUa } from "./ua.ts";
@@ -606,11 +605,11 @@ export function dashboardPage(opts: {
         <h2>邮件测试</h2>
         <form method="post"><input type="hidden" name="action" value="testmail">
           <div class="row"><button class="ghost">发送测试邮件</button>
-            <span class="sub">发送到 ${escapeHtml(ADMIN_EMAIL || "(未设置 ADMIN_EMAIL)")}</span></div></form>
+            <span class="sub">发送到 （见系统页）</span></div></form>
         <h2 style="margin-top:18px">季度 Access Code 邮件</h2>
         <form method="post"><input type="hidden" name="action" value="resendquarter">
           <div class="row"><button class="ghost">重发本季度 Access Code</button>
-            <span class="sub">重新发送当前季度 10 个 8 位码到 ${escapeHtml(ADMIN_EMAIL || "(未设置 ADMIN_EMAIL)")}</span></div></form>
+            <span class="sub">重新发送当前季度 10 个 8 位码（收件人见系统页配置状态）</span></div></form>
         <h2 style="margin-top:18px">KV 迁移到 Neon</h2>
         <form method="post"><input type="hidden" name="action" value="importkv">
           <div class="row"><button class="ghost">导入 KV → Neon</button>

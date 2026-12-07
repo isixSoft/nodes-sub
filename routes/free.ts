@@ -21,8 +21,11 @@ import {
   saveChecks,
 } from "../free/store.ts";
 import { freePanel } from "../free/ui.ts";
+import { getAppSettings } from "../settings.ts";
 
-const PUSH_KEY = Deno.env.get("PUSH_KEY") ?? "";
+async function getPushKey(): Promise<string> {
+  return (await getAppSettings()).pushKey;
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data, null, 2), {
@@ -67,7 +70,8 @@ export async function handleFreeAdmin(req: Request, url: URL): Promise<Response>
  */
 export async function handleFreePool(req: Request, url: URL): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-  if (!PUSH_KEY || token !== PUSH_KEY) return new Response("Unauthorized", { status: 401 });
+  const pushKey = await getPushKey();
+  if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
   if (!freeStoreEnabled) {
     return json({ error: "未配置 DATABASE_URL,免费池没有存储后端" }, 503);
   }
@@ -107,7 +111,8 @@ export async function handleFreePool(req: Request, url: URL): Promise<Response> 
  */
 export async function handleFreeVerify(req: Request): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-  if (!PUSH_KEY || token !== PUSH_KEY) return new Response("Unauthorized", { status: 401 });
+  const pushKey = await getPushKey();
+  if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
   if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
 
   // 先校验请求体,再看存储后端在不在。
