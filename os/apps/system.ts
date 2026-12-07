@@ -152,7 +152,20 @@ ${
       ? `会重新发送 ${escapeHtml(mail.quarter)} 的 10 个 8 位码到 ${escapeHtml(mail.adminEmail)}`
       : `需要 SEED / RESEND_API_KEY / ADMIN_EMAIL 都配置好`
   }</span>
-</form>`;
+</form>
+
+<h4>KV 迁移到 Neon</h4>
+<div class="sub" style="margin:0 0 8px">把 Deno KV 里的设备/节点/服务状态/邮件标记/日志缓冲导入 Neon（可重复执行）。不会删除 KV 原数据。</div>
+<div class="row" style="gap:8px;flex-wrap:wrap">
+  <form data-os class="row" style="margin:0">
+    <input type="hidden" name="action" value="importkv">
+    <button class="btn">导入 KV → Neon</button>
+  </form>
+  <form data-os class="row" style="margin:0">
+    <input type="hidden" name="action" value="kvstatus">
+    <button class="btn ghost">查看 Neon 状态</button>
+  </form>
+</div>`;
 }
 
 function dot(on: boolean, yes: string, no: string): string {

@@ -13,6 +13,7 @@ import {
 } from "./kv.ts";
 import { DEFAULT_FORMAT, DEFAULT_FORMAT_TAGS } from "./formats.ts";
 import { sendMail, sendQuarterCodeEmail } from "./mail.ts";
+import { importKvToNeon, neonKvStatus } from "./store_migrate.ts";
 
 export interface ActionResult {
   ok: boolean;
@@ -121,6 +122,19 @@ export async function runAction(action: string, f: FormData): Promise<ActionResu
       return r.ok
         ? { ok: true, msg: "本季度 access code 邮件已发送,请查收(含垃圾箱)" }
         : { ok: false, msg: "发送失败: " + (r.error ?? "未知错误") };
+    }
+
+    case "importkv": {
+      const r = await importKvToNeon();
+      return r;
+    }
+
+    case "kvstatus": {
+      try {
+        return { ok: true, msg: await neonKvStatus() };
+      } catch (e) {
+        return { ok: false, msg: "查询失败: " + (e instanceof Error ? e.message : String(e)) };
+      }
     }
   }
   return null;

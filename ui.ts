@@ -611,6 +611,12 @@ export function dashboardPage(opts: {
         <form method="post"><input type="hidden" name="action" value="resendquarter">
           <div class="row"><button class="ghost">重发本季度 Access Code</button>
             <span class="sub">重新发送当前季度 10 个 8 位码到 ${escapeHtml(ADMIN_EMAIL || "(未设置 ADMIN_EMAIL)")}</span></div></form>
+        <h2 style="margin-top:18px">KV 迁移到 Neon</h2>
+        <form method="post"><input type="hidden" name="action" value="importkv">
+          <div class="row"><button class="ghost">导入 KV → Neon</button>
+            <span class="sub">复制设备/节点/服务状态/邮件标记/日志缓冲到 Neon，不删除 KV</span></div></form>
+        <form method="post" style="margin-top:8px"><input type="hidden" name="action" value="kvstatus">
+          <div class="row"><button class="ghost">查看 Neon 状态</button></div></form>
       </section>
 
   </div>
