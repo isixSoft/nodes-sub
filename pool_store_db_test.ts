@@ -93,14 +93,19 @@ Deno.test({
 
     await t.step("append 去重且不影响其他池", async () => {
       const r = await appendPoolNodes(poolA, [
-        { uri: "vless://uuid@example.com:443?type=tcp#A1-dup", name: "dup" }, // 同URI(去fragment)应去重
+        { uri: "vless://uuid@example.com:443?type=tcp#A1-dup", name: "dup" }, // 同URI(去fragment)命中已存在行 => upsert（不计入 deduped，计入 published）
         { uri: "trojan://pass@example.com:443#A3", name: "a3" },
+        { uri: "trojan://pass@example.com:443#A3-dup", name: "a3dup" }, // 请求内重复 => deduped
       ], { source: "itest", batchTag: "batch-a2" });
-      eq(r.deduped >= 1, true, "应发生去重");
+      eq(r.received, 3, "received");
+      eq(r.deduped, 1, "请求内重复应计入 deduped");
+      eq(r.published, 2, "去重后应发布2行（1个upsert + 1个新增）");
       const nodesA = await listPoolNodes(poolA, { enabledOnly: false });
-      eq(nodesA.length, 2, "去重后仍为2条（A1+A3 或按实现）");
+      eq(nodesA.length, 3, "A1(upsert)+A2(保留)+A3(新增)=3条");
       const names = nodesA.map((n) => n.name).sort();
+      assert(names.includes("a2"), "原有 a2 应保留");
       assert(names.includes("a3"), "应包含新增 a3");
+      assert(names.includes("dup"), "A1 命中后应按 upsert 更新");
       const nodesB = await listPoolNodes(poolB, { enabledOnly: false });
       eq(nodesB.length, 0, "B 仍不受影响");
     });
