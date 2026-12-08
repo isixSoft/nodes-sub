@@ -13,6 +13,7 @@ import { handlePush } from "./routes/push.ts";
 import { handleSwitch } from "./routes/switch.ts";
 import { handleFreeAdmin, handleFreePool, handleFreeVerify } from "./routes/free.ts";
 import { handleConfig } from "./routes/config.ts";
+import { handlePools } from "./routes/pools.ts";
 import { harvestAll } from "./free/harvest.ts";
 import { freeStoreEnabled, prune } from "./free/store.ts";
 
@@ -63,6 +64,11 @@ Deno.serve(async (req: Request) => {
 
   // Spigot 客户端用季度 access code 换配置（白名单字段）
   if (path === "/config") return await handleConfig(req);
+
+  // 多池只读管理接口(PUSH_KEY 鉴权):池列表 / 单池节点
+  if (path === "/pools" || path.startsWith("/pools/")) {
+    return await handlePools(req, url);
+  }
 
   // 免费节点池:后台面板 + 手动抓取
   if (path === ADMIN_PATH + "/free" || path.startsWith(ADMIN_PATH + "/free/")) {

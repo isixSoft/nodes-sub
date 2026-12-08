@@ -12,20 +12,11 @@
 
 import { getNodes, getNodesUpdated, saveNodes } from "../kv.ts";
 import { getAppSettings } from "../settings.ts";
-
-/** 把 KV 里的东西一拆（base64 或明文）变原样一行行的正文。 */
-function toLines(raw: string): string[] {
-  const t = (raw ?? "").trim();
-  if (!t) return [];
-  if (/^(vmess|vless|trojan|anytls|ss|ssr):\/\//i.test(t) || t.startsWith("#OFF# ")) {
-    return t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  }
-  try {
-    return atob(t).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  } catch {
-    return t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  }
-}
+import {
+  legacyRawToLines,
+  mirrorLegacyPushToPaidPool,
+  readLegacyPushSnapshotFromPool,
+} from "../push_pool.ts";
 
 export async function handlePush(req: Request, url?: URL): Promise<Response> {
   const s = await getAppSettings();
@@ -38,8 +29,16 @@ export async function handlePush(req: Request, url?: URL): Promise<Response> {
 
   // ---- 拉走当前池子 ----
   if (req.method === "GET") {
-    const lines = toLines(await getNodes());
-    const updatedAt = await getNodesUpdated();
+    const kvUpdatedAt = await getNodesUpdated();
+    let lines = legacyRawToLines(await getNodes());
+    let updatedAt = kvUpdatedAt;
+    // P-003:优先用 paid-primary 池(与 KV 同步时两者等价);池不可用或比 KV
+    // 旧时保持原 KV 行为 —— 老调用方的输出格式完全不变。
+    const pooled = await readLegacyPushSnapshotFromPool(kvUpdatedAt);
+    if (pooled) {
+      lines = pooled.lines;
+      updatedAt = pooled.updatedAt;
+    }
     const format = url?.searchParams.get("format") ?? "uris";
 
     if (format === "json") {
@@ -72,7 +71,15 @@ export async function handlePush(req: Request, url?: URL): Promise<Response> {
   const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) return new Response("No nodes", { status: 400 });
 
+  // 兼容优先:KV 是历史版本/回滚/订阅的现有来源,先按原样保存。
   await saveNodes(body);
+
+  // P-003:同一次推送镜像到 paid-primary(覆盖式)。池不可用/写入失败不影响
+  // 上面的 KV 成功,也不改变响应形状;GET 会按时间戳回退到 KV。
+  const mirrored = await mirrorLegacyPushToPaidPool(body);
+  if (!mirrored.ok && mirrored.reason !== "no_database") {
+    console.warn(`[push] paid-primary 同步失败(${mirrored.reason});KV 已保存,GET 将回退 KV`);
+  }
 
   return new Response(
     JSON.stringify({ ok: true, count: lines.length, at: new Date().toISOString() }),

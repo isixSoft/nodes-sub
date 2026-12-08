@@ -1,8 +1,9 @@
 {
   "tasks": {
     "dev": "deno run --watch --allow-read --allow-net --allow-env --unstable-kv main.ts",
-    "check": "deno check main.ts free/*.ts routes/*.ts",
-    "test": "deno test -A"
+    "check": "deno check main.ts pools.ts pool_store.ts free/*.ts routes/*.ts",
+    "test": "deno test -A",
+    "migrate:pools": "deno run --allow-env --allow-net pools.ts"
   },
   "imports": {
     "@std/http": "jsr:@std/http@1"
