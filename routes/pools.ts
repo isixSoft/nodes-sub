@@ -179,10 +179,12 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
         ? await replacePoolNodes(poolId, parsed.nodes as never[], {
           source: "spigot",
           batchTag: parsed.batchTag,
+          applyUrlFilter: true,
         })
         : await appendPoolNodes(poolId, parsed.nodes as never[], {
           source: "spigot",
           batchTag: parsed.batchTag,
+          applyUrlFilter: true,
         });
       return json({
         ok: true,
@@ -192,6 +194,7 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
         published: result.published,
         skipped: result.skipped,
         deduped: result.deduped,
+        filtered: result.filtered,
         updatedAt: result.updatedAt,
       });
     } catch (e) {

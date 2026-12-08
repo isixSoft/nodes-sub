@@ -43,3 +43,106 @@ Deno.test("subscribe merge: caps at 99 after dedupe", () => {
   eq(got[98], "vless://n98", "99th kept");
   eq(got.includes("vless://n99"), false, "100th dropped");
 });
+
+Deno.test("subscribe merge: empty URL rules are a no-op (default off compatibility)", () => {
+  const nodes = [
+    { uri: "vless://a#1", uriHash: "a" },
+    { uri: "ss://b#2", uriHash: "b" },
+  ];
+  const withEmptyRules = mergeSubscribeNodeUris([
+    {
+      pool: {
+        id: "paid-primary",
+        priority: 10,
+        enabled: true,
+        subscribeEnabled: true,
+        filterInclude: [],
+        filterExclude: [],
+      },
+      nodes,
+    },
+  ]);
+  const withoutRules = mergeSubscribeNodeUris([
+    { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes },
+  ]);
+  eq(withEmptyRules, withoutRules, "no rules => identical output");
+  eq(withEmptyRules, ["vless://a#1", "ss://b#2"], "all nodes kept");
+});
+
+Deno.test("subscribe merge: include rules filter before dedupe/cap, order preserved", () => {
+  const nodes = [
+    { uri: "vless://keep-1.example.com#1", uriHash: "k1" },
+    { uri: "vless://drop.net#2", uriHash: "d2" },
+    { uri: "vless://KEEP-2.example.com#3", uriHash: "k3" }, // case-insensitive
+    { uri: "trojan://drop.org#4", uriHash: "d4" },
+    { uri: "vless://keep-3.example.com#5", uriHash: "k5" },
+  ];
+  const got = mergeSubscribeNodeUris([
+    {
+      pool: {
+        id: "paid-primary",
+        priority: 10,
+        enabled: true,
+        subscribeEnabled: true,
+        filterInclude: ["*example.com*"],
+      },
+      nodes,
+    },
+  ]);
+  eq(
+    got,
+    ["vless://keep-1.example.com#1", "vless://KEEP-2.example.com#3", "vless://keep-3.example.com#5"],
+    "only included nodes kept, in pool order",
+  );
+});
+
+Deno.test("subscribe merge: filtered-out primary node does not claim uri_hash (lower-priority wins)", () => {
+  const got = mergeSubscribeNodeUris([
+    {
+      pool: {
+        id: "paid-primary",
+        priority: 10,
+        enabled: true,
+        subscribeEnabled: true,
+        filterExclude: ["*#bad-primary*"],
+      },
+      nodes: [
+        { uri: "vless://same#bad-primary", uriHash: "same" },
+        { uri: "vless://paid-ok#paid", uriHash: "paid-ok" },
+      ],
+    },
+    {
+      pool: { id: "free-published", priority: 100, enabled: true, subscribeEnabled: true },
+      nodes: [{ uri: "vless://same#free-copy", uriHash: "same" }],
+    },
+  ]);
+  eq(
+    got,
+    ["vless://paid-ok#paid", "vless://same#free-copy"],
+    "excluded primary node must not block the free copy",
+  );
+});
+
+Deno.test("subscribe merge: filtering happens before cap (removed nodes do not consume 99)", () => {
+  const nodes = [
+    ...Array.from({ length: 100 }, (_, i) => ({ uri: `vless://keep-${i}#k${i}`, uriHash: `k${i}` })),
+    ...Array.from({ length: 30 }, (_, i) => ({ uri: `vless://drop-${i}#d${i}`, uriHash: `d${i}` })),
+  ];
+  const got = mergeSubscribeNodeUris([
+    {
+      pool: {
+        id: "paid-primary",
+        priority: 10,
+        enabled: true,
+        subscribeEnabled: true,
+        filterInclude: ["*keep-*"],
+      },
+      nodes,
+    },
+  ]);
+  eq(got.length, SUBSCRIBE_MERGE_CAP, "cap still 99");
+  eq(got[0], "vless://keep-0#k0", "first kept");
+  eq(got[98], "vless://keep-98#k98", "99th kept");
+  eq(got.includes("vless://keep-99#k99"), false, "cap trims included nodes after filtering");
+  eq(got.some((u) => u.includes("drop-")), false, "filtered nodes never appear");
+});

@@ -3,6 +3,7 @@ import { maybeFlush } from "../db.ts";
 import { NODE_CAP } from "../config.ts";
 import { FORMATS, renderFormat } from "../formats.ts";
 import { capNodeCount, stripDisabled } from "../protocol-filter.ts";
+import { filterItemsByUrlRules, hasActiveUrlFilterRules } from "../pool_filter.ts";
 import { listPoolNodes, listPools, type PoolNode, type PoolRecord, poolStoreEnabled } from "../pool_store.ts";
 
 // P-007: merged subscription hard cap (spec 6.3). Smaller than NODE_CAP(100) by design.
@@ -20,13 +21,18 @@ async function readFallbackKvNodes(): Promise<string> {
 }
 
 export interface MergePoolSource {
-  pool: Pick<PoolRecord, "id" | "priority" | "enabled" | "subscribeEnabled">;
+  pool: Pick<PoolRecord, "id" | "priority" | "enabled" | "subscribeEnabled"> & {
+    filterInclude?: readonly string[] | null;
+    filterExclude?: readonly string[] | null;
+  };
   nodes: readonly Pick<PoolNode, "uri" | "uriHash">[];
 }
 
 /**
  * Pure merge used by /l subscription (spec 6).
  * - source pools must already be scoped by caller; this still enforces enabled+subscribeEnabled
+ * - P-008: pools with active URL rules filter their nodes before merge/dedupe/cap
+ *   (default off: no rules => exact previous behavior)
  * - sort: priority ASC, id ASC
  * - dedupe: uri_hash, primary/pool-order wins; dedupe within same pool too
  * - cap: first SUBSCRIBE_MERGE_CAP URIs after dedupe
@@ -39,7 +45,10 @@ export function mergeSubscribeNodeUris(sources: readonly MergePoolSource[], cap 
   const out: string[] = [];
   const seen = new Set<string>();
   for (const source of pools) {
-    for (const node of source.nodes) {
+    const nodes = hasActiveUrlFilterRules(source.pool)
+      ? filterItemsByUrlRules(source.nodes, source.pool, (n) => n.uri ?? "").kept
+      : source.nodes;
+    for (const node of nodes) {
       const uri = (node.uri ?? "").trim();
       if (!uri) continue;
       // Dedupe key is uri_hash (primary wins). Missing hash is defensive fallback only.

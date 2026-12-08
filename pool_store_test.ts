@@ -7,6 +7,7 @@
 
 import {
   appendPoolNodes,
+  applyUrlFilterToPoolNodeInputs,
   countPoolNodes,
   createPoolStore,
   getPool,
@@ -282,8 +283,89 @@ Deno.test("写结果计数:received/published/skipped/deduped 与模式", async 
   const r = await store.replacePoolNodes(A, nodes, { source: "spigot" });
   eq(r.poolId, A, "结果带 poolId");
   eq(r.mode, "replace", "模式 replace");
-  eq([r.received, r.published, r.skipped, r.deduped], [4, 2, 1, 1], "四个计数");
+  eq([r.received, r.published, r.skipped, r.deduped, r.filtered], [4, 2, 1, 1, 0], "五个计数");
   eq(await store.countPoolNodes(A), 2, "库里实际 2 条");
+});
+
+const FILTER_NODES: PoolNodeInput[] = [
+  { uri: "vless://keep-1.example.com:443#keep1" },
+  { uri: "vless://drop.net:443#not-included" },
+  { uri: "vless://keep-excluded.example.com:443#excluded" },
+  { uri: "   " }, // skipped, not filtered
+  { uri: "vless://keep-1.example.com:443#dup" }, // duplicate of keep1 after filtering
+];
+
+function seedFilterRules(backend: MemoryBackend): void {
+  const pool = backend.pools.get(A);
+  if (!pool) throw new Error("seed pool missing");
+  pool.filterInclude = ["*example.com*"];
+  pool.filterExclude = ["*keep-excluded*"];
+}
+
+Deno.test("P-008 默认关闭:未显式开启时,即使池有规则也不过过滤(兼容 /push 镜像)", async () => {
+  const backend = new MemoryBackend([A]);
+  seedFilterRules(backend);
+  const store = createPoolStore(backend);
+
+  const r = await store.replacePoolNodes(A, FILTER_NODES, { source: "legacy-push" });
+  eq(r.filtered, 0, "未开启过滤 => filtered=0");
+  eq([r.received, r.published, r.skipped, r.deduped], [5, 3, 1, 1], "与 P-002 语义一致");
+  eq(
+    (await store.listPoolNodes(A)).map((n) => n.uri),
+    ["vless://keep-1.example.com:443#keep1", "vless://drop.net:443#not-included", "vless://keep-excluded.example.com:443#excluded"],
+    "规则未启用 => 原样入库",
+  );
+});
+
+Deno.test("P-008 发布路径:按池 include/exclude 过滤后再写库,计数可对账", async () => {
+  const backend = new MemoryBackend([A]);
+  seedFilterRules(backend);
+  const store = createPoolStore(backend);
+
+  const r = await store.replacePoolNodes(A, FILTER_NODES, {
+    source: "spigot",
+    applyUrlFilter: true,
+  });
+  eq(r.filtered, 2, "not-included + keep-excluded 被剔除");
+  eq([r.received, r.published, r.skipped, r.deduped], [5, 1, 1, 1], "其余计数仍按原语义");
+  eq(
+    r.received,
+    r.published + r.skipped + r.deduped + r.filtered,
+    "received 应等于各分支之和",
+  );
+  eq(
+    (await store.listPoolNodes(A)).map((n) => n.uri),
+    ["vless://keep-1.example.com:443#keep1"],
+    "被过滤节点不落库",
+  );
+
+  // append 同样过滤,且不影响既有行。
+  const a = await store.appendPoolNodes(A, [
+    { uri: "vless://keep-2.example.com#keep2" },
+    { uri: "ss://drop-me.net#drop" },
+  ], { applyUrlFilter: true });
+  eq([a.filtered, a.published], [1, 1], "append 也应用过滤");
+  eq(await store.countPoolNodes(A), 2, "库里保留 keep1 + keep2");
+});
+
+Deno.test("P-008 过滤助手:默认原样返回,空/非法 uri 不计 filtered", () => {
+  const rules = { filterInclude: ["*example.com*"], filterExclude: ["*bad*"] };
+  const inputs: PoolNodeInput[] = [
+    { uri: "vless://a@example.com#ok" },
+    { uri: "vless://a@bad.example.com#no" },
+    { uri: "vless://a@other.net#no" },
+    { uri: "   " },
+    null as unknown as PoolNodeInput,
+  ];
+  const off = applyUrlFilterToPoolNodeInputs(inputs, { filterInclude: [], filterExclude: [] });
+  eq(off.active, false, "空规则 => inactive");
+  eq(off.filtered, 0, "空规则 => 不过滤");
+  eq(off.nodes.length, inputs.length, "空规则 => 原样返回");
+
+  const on = applyUrlFilterToPoolNodeInputs(inputs, rules);
+  eq(on.active, true, "有规则 => active");
+  eq(on.filtered, 2, "只统计有有效 uri 且被规则剔除的行");
+  eq(on.nodes.length, 3, "保留 ok + blank + null(交给 prepare 计 skipped)");
 });
 
 Deno.test("默认导出绑定与 seeds 一致(不连 DB 时读降级为空)", async () => {

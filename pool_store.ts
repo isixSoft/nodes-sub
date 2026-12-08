@@ -24,6 +24,11 @@ import {
   type PoolRole,
   poolsEnabled,
 } from "./pools.ts";
+import {
+  hasActiveUrlFilterRules,
+  shouldKeepUriByUrlFilter,
+  type UrlFilterRules,
+} from "./pool_filter.ts";
 
 const DATABASE_URL = Deno.env.get("DATABASE_URL") ?? "";
 export const poolStoreEnabled = poolsEnabled;
@@ -85,6 +90,11 @@ export interface PoolNodeListOptions {
 export interface PoolWriteOptions {
   source?: string;
   batchTag?: string;
+  /**
+   * P-008: 发布路径的防御性 URL 过滤。默认 false —— /push 镜像等既有调用
+   * 保持原行为;只有显式打开发布接口时才按池规则过滤。
+   */
+  applyUrlFilter?: boolean;
 }
 
 export interface PoolWriteResult {
@@ -97,6 +107,8 @@ export interface PoolWriteResult {
   skipped: number;
   /** 同一次请求里重复(uri_hash 相同)的行数。 */
   deduped: number;
+  /** 被池 URL 过滤规则剔除的行数;未启用过滤时为 0。 */
+  filtered: number;
   updatedAt: string;
 }
 
@@ -237,6 +249,42 @@ export async function preparePoolNodes(
   }
 
   return { rows, received: nodes.length, skipped, deduped };
+}
+
+export interface PoolNodeInputFilterResult {
+  nodes: PoolNodeInput[];
+  /** 被过滤规则剔除的行数。 */
+  filtered: number;
+  /** 规则是否真正生效(false => 原样返回,兼容默认关闭)。 */
+  active: boolean;
+}
+
+/**
+ * P-008: 在写库前对发布行应用池的 URL 过滤规则(spec 5.3)。
+ *
+ * 默认关闭:规则未配置时原样返回,计数与行为完全不变。
+ * 只过滤"有有效 uri"的行;缺 uri / 空白 uri 的行留给 preparePoolNodes
+ * 计 skipped,避免把非法行误算成 filtered。
+ */
+export function applyUrlFilterToPoolNodeInputs(
+  nodes: readonly PoolNodeInput[],
+  rules?: UrlFilterRules | null,
+): PoolNodeInputFilterResult {
+  if (!hasActiveUrlFilterRules(rules)) {
+    return { nodes: [...nodes], filtered: 0, active: false };
+  }
+
+  const kept: PoolNodeInput[] = [];
+  let filtered = 0;
+  for (const node of nodes) {
+    const uri = node && typeof node.uri === "string" ? node.uri : "";
+    if (normalizeUri(uri) && !shouldKeepUriByUrlFilter(uri, rules)) {
+      filtered++;
+      continue;
+    }
+    kept.push(node);
+  }
+  return { nodes: kept, filtered, active: true };
 }
 
 // ========== 低层后端(可注入,便于隔离测试) ==========
@@ -533,7 +581,11 @@ export function createPoolStore(backend: PoolStoreBackend): PoolStore {
     }
 
     const start = mode === "append" ? (await backend.maxPoolNodeSortOrder(pid)) + 1 : 0;
-    const prepared = await preparePoolNodes(pid, nodes, {
+    // P-008: 仅发布路径显式开启;默认关闭以保持 /push 镜像等既有行为不变。
+    const filteredInput = options.applyUrlFilter === true
+      ? applyUrlFilterToPoolNodeInputs(nodes, pool)
+      : { nodes: [...nodes], filtered: 0, active: false };
+    const prepared = await preparePoolNodes(pid, filteredInput.nodes, {
       source: options.source,
       batchTag: options.batchTag,
       sortOrderStart: start,
@@ -548,10 +600,11 @@ export function createPoolStore(backend: PoolStoreBackend): PoolStore {
     return {
       poolId: pid,
       mode,
-      received: prepared.received,
+      received: nodes.length,
       published: prepared.rows.length,
       skipped: prepared.skipped,
       deduped: prepared.deduped,
+      filtered: filteredInput.filtered,
       updatedAt: new Date().toISOString(),
     };
   }
