@@ -63,23 +63,46 @@ export function mergeSubscribeNodeUris(sources: readonly MergePoolSource[], cap 
 }
 
 /**
+ * Load subscribe-enabled pools (and their enabled nodes) from the pool store.
+ * Returns null when pool merge is not active (no DATABASE_URL, or no eligible pools).
+ */
+async function loadSubscribePoolSources(): Promise<MergePoolSource[] | null> {
+  if (!poolStoreEnabled) return null;
+  const pools = (await listPools())
+    .filter((p) => p.enabled && p.subscribeEnabled)
+    .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+  if (pools.length === 0) return null;
+
+  const sources: MergePoolSource[] = [];
+  for (const pool of pools) {
+    const nodes = await listPoolNodes(pool.id, { enabledOnly: true });
+    sources.push({ pool, nodes });
+  }
+  return sources;
+}
+
+/** Injection seam for tests: where pool sources and legacy KV nodes come from. */
+export interface SubscribeNodeDeps {
+  loadPoolSources: () => Promise<MergePoolSource[] | null>;
+  readKvNodes: () => Promise<string>;
+}
+
+const defaultSubscribeNodeDeps: SubscribeNodeDeps = {
+  loadPoolSources: loadSubscribePoolSources,
+  readKvNodes: readFallbackKvNodes,
+};
+
+/**
  * Merge subscribe-enabled pools for /l subscription output.
  * Returns merged URI lines capped to SUBSCRIBE_MERGE_CAP.
  * Returns null when pool merge is not active/available so caller can fall back to KV.
  */
-export async function mergeSubscribeNodesFromPools(): Promise<string[] | null> {
-  if (!poolStoreEnabled) return null;
+export async function mergeSubscribeNodesFromPools(
+  loadPoolSources: SubscribeNodeDeps["loadPoolSources"] = loadSubscribePoolSources,
+): Promise<string[] | null> {
   try {
-    const pools = (await listPools())
-      .filter((p) => p.enabled && p.subscribeEnabled)
-      .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
-    if (pools.length === 0) return null;
-
-    const sources: MergePoolSource[] = [];
-    for (const pool of pools) {
-      const nodes = await listPoolNodes(pool.id, { enabledOnly: true });
-      sources.push({ pool, nodes });
-    }
+    const sources = await loadPoolSources();
+    if (sources === null) return null;
     return mergeSubscribeNodeUris(sources, SUBSCRIBE_MERGE_CAP);
   } catch (e) {
     console.warn("[subscribe] pool merge failed, fallback to KV:", e instanceof Error ? e.message : String(e));
@@ -87,10 +110,10 @@ export async function mergeSubscribeNodesFromPools(): Promise<string[] | null> {
   }
 }
 
-export async function resolveSubscribeNodes(): Promise<string> {
-  const merged = await mergeSubscribeNodesFromPools();
+export async function resolveSubscribeNodes(deps: SubscribeNodeDeps = defaultSubscribeNodeDeps): Promise<string> {
+  const merged = await mergeSubscribeNodesFromPools(deps.loadPoolSources);
   if (merged !== null) return encodeNodeLines(merged);
-  return await readFallbackKvNodes();
+  return await deps.readKvNodes();
 }
 
 export async function handleSubscribe(parts: string[], req: Request): Promise<Response> {
