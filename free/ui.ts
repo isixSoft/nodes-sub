@@ -7,6 +7,7 @@ import { ADMIN_PATH } from "../config.ts";
 import { PER_CRED_CAP, PER_SOURCE_CAP } from "./harvest.ts";
 import { SOURCES } from "./sources.ts";
 import type { PoolStats } from "./store.ts";
+import type { HarvestHealth } from "./health.ts";
 import { FREE_PREFIX } from "./naming.ts";
 
 const STYLE = `<style>
@@ -39,7 +40,30 @@ const STYLE = `<style>
   #out:empty{display:none}
 </style>`;
 
-export function freePanel(stats: PoolStats | null): string {
+export function healthBanner(h: HarvestHealth | null): string {
+  if (!h) return "";
+  const color = h.state === "ok" ? "var(--ok)" : "var(--accent)";
+  const label = { ok: "抓取正常", degraded: "抓取有问题", overdue: "定时任务可能停了", never: "还没抓过" }[h.state];
+  const missing = h.missingSources.length
+    ? `<br><span class="note">最近一轮没有出现的已启用源:${escapeHtml(h.missingSources.join(", "))}</span>`
+    : "";
+  const round = h.lastRound.length
+    ? `<table style="margin-top:8px"><thead><tr><th>源</th><th>结果</th><th class="num">解析</th><th class="num">入库</th><th>错误</th></tr></thead><tbody>${
+      h.lastRound.map((r) =>
+        `<tr><td>${escapeHtml(r.source)}</td>
+      <td>${r.ok ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>'}</td>
+      <td class="num">${r.parsed}</td><td class="num">${r.kept}</td>
+      <td class="note">${escapeHtml(r.err)}</td></tr>`
+      ).join("")
+    }</tbody></table>`
+    : "";
+  return `<div id="harvest-health" data-state="${h.state}" class="card" style="border-color:${color};margin:10px 0">
+  <div class="lbl" style="color:${color}">${label}</div>
+  <div style="font-size:14px;margin-top:4px">${escapeHtml(h.message)}</div>${missing}${round}
+</div>`;
+}
+
+export function freePanel(stats: PoolStats | null, health: HarvestHealth | null = null): string {
   const srcRows = SOURCES.map((s) => {
     const hit = stats?.bySource.find((b) => b.source === s.id);
     return `<tr>
@@ -80,6 +104,7 @@ export function freePanel(stats: PoolStats | null): string {
   活性/速度/严格美国 GeoIP 只能由本地端(nodepipe 或客户端里的 mihomo)负责 —— 这一页只管把候选攒齐。
 </p>
 ${noStore}
+${healthBanner(health)}
 
 <div class="cards">
   <div class="card"><div class="lbl">池子总数</div><div class="big">${stats?.total ?? "—"}</div></div>

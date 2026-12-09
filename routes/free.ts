@@ -1,8 +1,9 @@
-// routes/free.ts — 免费节点池的三个入口。
+// routes/free.ts — 免费节点池的几个入口。
 //
 //   GET  {ADMIN_PATH}/free           后台面板:池子现状 + 各源战报 + 手动抓一轮的按钮
 //   POST {ADMIN_PATH}/free/harvest   手动触发一轮抓取(登录态鉴权)
 //   GET  /free/pool                  给本地实测端拉池子用(PUSH_KEY 鉴权)
+//   GET  /free/status                定时抓取是否正常 + 池子概况(PUSH_KEY 鉴权,给 Spigot 看)
 //
 // 为什么拉池子的接口要鉴权:池子里存的是完整的分享链接,含 uuid / 密码。虽然这些节点
 // 本来就是公开来源抓的,但把一个"聚合了几千条可用节点的接口"挂在公网上无鉴权,等于替
@@ -13,14 +14,18 @@ import { isAuthed } from "../auth.ts";
 import { harvestAll } from "../free/harvest.ts";
 import {
   type CheckResult,
+  type PoolStats,
   CHECK_ROUNDS,
   freeStoreEnabled,
   getPool,
   poolStats,
   prune,
+  recentHarvestRows,
   saveChecks,
 } from "../free/store.ts";
 import { freePanel } from "../free/ui.ts";
+import { assessHarvest, type HarvestHealth } from "../free/health.ts";
+import { SOURCES } from "../free/sources.ts";
 import { getAppSettings } from "../settings.ts";
 
 async function getPushKey(): Promise<string> {
@@ -48,9 +53,49 @@ export async function handleFreeAdmin(req: Request, url: URL): Promise<Response>
   }
 
   const stats = await poolStats();
-  return new Response(freePanel(stats), {
+  const health = stats === null ? null : await harvestHealth();
+  return new Response(freePanel(stats, health), {
     headers: { "content-type": "text/html; charset=utf-8" },
   });
+}
+
+async function harvestHealth(): Promise<HarvestHealth> {
+  return assessHarvest(
+    await recentHarvestRows(),
+    SOURCES.filter((s) => s.enabled).map((s) => s.id),
+  );
+}
+
+/**
+ * GET /free/status —— 定时抓取是否正常 + 池子概况。只读,不含任何节点 URI。
+ * 给 Spigot 的免费池页面用,也方便直接 curl 看一眼。
+ */
+export async function handleFreeStatus(req: Request): Promise<Response> {
+  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  const pushKey = await getPushKey();
+  if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
+  if (req.method !== "GET") return new Response("Method Not Allowed", { status: 405 });
+  if (!freeStoreEnabled) {
+    return json({ error: "未配置 DATABASE_URL,免费池没有存储后端" }, 503);
+  }
+  const [stats, harvest] = await Promise.all([poolStats(), harvestHealth()]);
+  return json(freeStatusBody(stats, harvest));
+}
+
+/**
+ * /free/status 的响应体(纯函数,方便测试)。只挑计数字段,
+ * 不把 PoolStats.recent / bySource 原样带出去,确保不含任何节点 URI。
+ */
+export function freeStatusBody(stats: PoolStats | null, harvest: HarvestHealth, now: Date = new Date()) {
+  return {
+    harvest,
+    pool: {
+      total: stats?.total ?? 0,
+      creds: stats?.creds ?? 0,
+      byProto: (stats?.byProto ?? []).map((p) => ({ proto: p.proto, n: p.n })),
+    },
+    at: now.toISOString(),
+  };
 }
 
 /**
