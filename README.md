@@ -204,6 +204,20 @@ anytls / reality / client-fingerprint 这些 meta 特性,所以推荐给它 `/si
 
 后台 `{ADMIN_PATH}/free` 有面板,能看池子现状、各源战报,也能手动补跑一轮。
 
+### 看定时抓取是否正常:`GET /free/status`
+
+只读,PUSH_KEY 鉴权,**不返回任何节点 URI**。返回 `harvest`(state = `ok` / `degraded` /
+`overdue` / `never`、一句话说明、最近一轮时间和各源结果、缺席的已启用源)和 `pool`(总数、
+凭据数、按协议计数)。超过 7 小时没有新一轮 = `overdue`;最近一轮任一源失败或入库 0 = `degraded`。
+后台免费池页顶部的横幅显示的是同一份判定。完整契约见 [docs/FREE_STATUS.md](docs/FREE_STATUS.md)。
+
+```bash
+curl -s -H "Authorization: Bearer $PUSH_KEY" https://<你的域名>/free/status | jq '.harvest.state, .harvest.lastRunAt, .pool.total'
+curl -s -o /dev/null -w '%{http_code}\n' https://<你的域名>/free/status   # 不带 key → 401
+```
+
+没带或带错 key → 401;非 GET → 405;没配 `DATABASE_URL` → 503。
+
 免费源每天都在变,今天抓到的明天大半就死了,所以真正有价值的是**那条时间线**:
 `free_node.seen_count` 记录一个节点在历次抓取里出现过多少次,连着十几轮都还在的,
 说明背后的机器是长期在跑的。只跑一次拿到的是一张快照,跑久了才有稳定性信号。
