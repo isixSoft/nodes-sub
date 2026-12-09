@@ -34,7 +34,8 @@ jobs:
     name: agent-review
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 审查步骤各自限 15 分钟;整个 job 再兜底 20 分钟,卡住的审查不会占着检查半小时
+    timeout-minutes: 20
     steps:
       - name: 决定由谁审
         id: who
@@ -88,6 +89,7 @@ jobs:
       - name: Claude 审查
         id: claude
         if: steps.who.outputs.reviewer == 'claude'
+        timeout-minutes: 15
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -117,6 +119,7 @@ jobs:
 
       - name: OpenCode 审查
         if: steps.who.outputs.reviewer == 'opencode'
+        timeout-minutes: 15
         uses: anomalyco/opencode/github@latest
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
