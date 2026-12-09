@@ -111,22 +111,49 @@ function ensurePaidPoolReady(): Promise<void> {
   return ready;
 }
 
+/** 写 paid-primary 的那几步,抽出来是为了单测能换成假的(不连 Neon)。 */
+export interface PaidPoolWriter {
+  enabled: boolean;
+  ready(): Promise<void>;
+  replace(
+    inputs: PoolNodeInput[],
+    opts: { source: string },
+  ): Promise<{ published: number; skipped: number; deduped: number; updatedAt: string }>;
+}
+
+const neonPaidPoolWriter: PaidPoolWriter = {
+  enabled: poolsEnabled,
+  ready: ensurePaidPoolReady,
+  replace: (inputs, opts) => replacePoolNodes(PAID_PRIMARY_POOL_ID, inputs, opts),
+};
+
+export interface MirrorOptions {
+  /** 写入池的 source 标记。默认 legacy-push。 */
+  source?: string;
+  /**
+   * 允许空内容清空池。/push 不允许(推空多半是上游故障,KV 那边也拦了);
+   * 后台"清空节点"是合法操作,必须让订阅也跟着清空。
+   */
+  allowEmpty?: boolean;
+  writer?: PaidPoolWriter;
+}
+
 /**
- * POST /push 的池镜像:覆盖式写入 paid-primary。
- * 永远不抛异常 —— 调用方(KV 已保存)只在乎成功与否,失败降级为日志。
+ * 把一份传统节点正文(base64 或明文,含 #OFF# 行)覆盖式写入 paid-primary。
+ * 永远不抛异常 —— 调用方(KV 已保存)只在乎成功与否,由调用方决定怎么报告失败。
  */
 export async function mirrorLegacyPushToPaidPool(
   rawBody: string,
+  opts: MirrorOptions = {},
 ): Promise<LegacyPushPoolMirrorResult> {
-  if (!poolsEnabled) return { ok: false, reason: "no_database" };
+  const w = opts.writer ?? neonPaidPoolWriter;
+  if (!w.enabled) return { ok: false, reason: "no_database" };
   try {
-    await ensurePaidPoolReady();
     const inputs = legacyLinesToPoolInputs(legacyRawToLines(rawBody));
-    if (inputs.length === 0) return { ok: false, reason: "no_nodes" };
+    if (inputs.length === 0 && !opts.allowEmpty) return { ok: false, reason: "no_nodes" };
+    await w.ready();
 
-    const res = await replacePoolNodes(PAID_PRIMARY_POOL_ID, inputs, {
-      source: "legacy-push",
-    });
+    const res = await w.replace(inputs, { source: opts.source ?? "legacy-push" });
     return {
       ok: true,
       published: res.published,
@@ -144,6 +171,21 @@ export async function mirrorLegacyPushToPaidPool(
         : String(e),
     };
   }
+}
+
+/**
+ * 后台改了 KV 里的节点(保存 / 清空 / 恢复上一版 / 导入备份)之后调用:
+ * 把 KV 当前内容同步到 paid-primary。
+ *
+ * 为什么必须有:12-08 起 /l 订阅优先读 Neon 池(routes/subscribe.ts),
+ * 而后台这些操作原来只写 KV —— 结果后台改了节点,订阅一点不变(2026-12-09 线上实测)。
+ * 未配置 DATABASE_URL 时返回 no_database,订阅本来就读 KV,无需同步。
+ */
+export async function syncPaidPoolFromKvContent(
+  kvContent: string,
+  writer?: PaidPoolWriter,
+): Promise<LegacyPushPoolMirrorResult> {
+  return await mirrorLegacyPushToPaidPool(kvContent, { source: "admin", allowEmpty: true, writer });
 }
 
 /**

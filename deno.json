@@ -2,7 +2,7 @@
   "tasks": {
     "dev": "deno run --watch --allow-read --allow-net --allow-env --unstable-kv main.ts",
     "check": "deno check main.ts pools.ts pool_store.ts pool_filter.ts free/*.ts routes/*.ts",
-    "test": "deno test -A",
+    "test": "deno test -A --unstable-kv",
     "migrate:pools": "deno run --allow-env --allow-net pools.ts"
   },
   "imports": {

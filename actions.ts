@@ -8,18 +8,32 @@
 
 import { genId } from "./auth.ts";
 import {
-  addDevice, deleteDevice, getServiceState, importBackup, listDevices,
+  addDevice, deleteDevice, getNodes, getServiceState, importBackup, listDevices,
   restorePrevNodes, saveNodes, setDevice, setServiceUp,
 } from "./kv.ts";
 import { DEFAULT_FORMAT, DEFAULT_FORMAT_TAGS } from "./formats.ts";
 import { sendMail, sendQuarterCodeEmail } from "./mail.ts";
 import { importKvToNeon, neonKvStatus } from "./store_migrate.ts";
 import { getSettingsStatus, importEnvSettingsToNeon } from "./settings.ts";
+import { syncPaidPoolFromKvContent } from "./push_pool.ts";
 
 export interface ActionResult {
   ok: boolean;
   /** 给人看的一句话。老后台塞进 notice 条,桌面版弹成通知。 */
   msg: string;
+}
+
+/**
+ * 后台改完 KV 节点后,把同一份内容同步到 paid-primary 池(订阅读的是池)。
+ * 同步失败时必须报错:KV 已经改了,但家人的订阅不会变,不能绿着显示"已保存"。
+ */
+async function syncNodesToPool(okMsg: string): Promise<ActionResult> {
+  const r = await syncPaidPoolFromKvContent(await getNodes());
+  if (r.ok || r.reason === "no_database") return { ok: true, msg: okMsg };
+  return {
+    ok: false,
+    msg: `${okMsg},但订阅池同步失败(${r.reason}),订阅暂时不会变化。请稍后再保存一次。`,
+  };
 }
 
 /** 认识的变更操作。不认识的返回 null,调用方自己决定怎么办(通常是忽略)。 */
@@ -78,18 +92,19 @@ export async function runAction(action: string, f: FormData): Promise<ActionResu
       // 存错了能恢复上一版)。跟 /push 那条路不一样 —— 那边是自动推送,推空多半是
       // 上游出故障,所以那边必须拦。
       await saveNodes(String(f.get("nodes") ?? ""));
-      return { ok: true, msg: "节点已保存" };
+      return await syncNodesToPool("节点已保存");
     }
 
     case "restorenodes": {
       const ok = await restorePrevNodes();
-      return { ok, msg: ok ? "已恢复到上一版节点" : "没有可恢复的历史" };
+      if (!ok) return { ok, msg: "没有可恢复的历史" };
+      return await syncNodesToPool("已恢复到上一版节点");
     }
 
     case "importbackup": {
       try {
         const r = await importBackup(JSON.parse(String(f.get("backup") ?? "")));
-        return { ok: true, msg: `已恢复 ${r.devices} 台设备及节点` };
+        return await syncNodesToPool(`已恢复 ${r.devices} 台设备及节点`);
       } catch (e) {
         return { ok: false, msg: "恢复失败:" + (e instanceof Error ? e.message : String(e)) };
       }
