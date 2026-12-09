@@ -4,7 +4,7 @@
 # YAML 井号跑不起来)。而 Deno 这一侧是**家人真正在用**的链路 —— 订阅拉不到就是全家断网,
 # 更不该裸奔。这一轮跑完只要几十秒,基本不占额度。
 #
-# 只在 .ts 文件或本文件变动时触发。
+# push 到 main 时只在 .ts 文件或本文件变动时触发;PR 上每次都跑(见下面 on.pull_request)。
 # (客户端源码 2026-08-27 搬去 zhourg2010/rClash 独立仓库了,原来这里排除 client/**
 #  的两行一并去掉 —— 排除一个已经不存在的目录只会让人以为它还在。)
 
@@ -18,11 +18,9 @@ on:
       - '**.ts'
       - 'deno.json'
       - '.github/workflows/check-deno.yml'
+  # PR 上不做路径过滤:check 是 main 的必需检查,被过滤掉没跑的话,
+  # 不改 .ts 的 PR(比如只改文档)会一直卡在"等待检查"。几十秒的事,每个 PR 都跑。
   pull_request:
-    paths:
-      - '**.ts'
-      - 'deno.json'
-      - '.github/workflows/check-deno.yml'
   workflow_dispatch:
 
 concurrency:
