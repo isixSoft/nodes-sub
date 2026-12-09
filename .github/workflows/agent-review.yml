@@ -62,6 +62,23 @@ jobs:
         if: steps.who.outputs.reviewer == 'none'
         run: echo "owner/* 或其他分支:不需要代理审查。分支命名是否合规由 pr-rules 检查。"
 
+      # 缺密钥时明确失败,而不是"跳过 = 通过":没审过的代码不能当作审过了。
+      - name: 检查审查密钥
+        if: steps.who.outputs.reviewer == 'claude' || steps.who.outputs.reviewer == 'opencode'
+        env:
+          REVIEWER: ${{ steps.who.outputs.reviewer }}
+          HAS_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          HAS_OPENCODE: ${{ secrets.OPENCODE_API_KEY != '' }}
+        run: |
+          if [ "$REVIEWER" = claude ] && [ "$HAS_CLAUDE" != true ]; then
+            echo "::error::仓库密钥 CLAUDE_CODE_OAUTH_TOKEN 没有配置,无法由 Claude 审查。设置方法见 docs/GITHUB-SETUP.md。"
+            exit 1
+          fi
+          if [ "$REVIEWER" = opencode ] && [ "$HAS_OPENCODE" != true ]; then
+            echo "::error::仓库密钥 OPENCODE_API_KEY 没有配置,无法由 OpenCode 审查。设置方法见 docs/GITHUB-SETUP.md。"
+            exit 1
+          fi
+
       - uses: actions/checkout@v5
         if: steps.who.outputs.reviewer == 'claude' || steps.who.outputs.reviewer == 'opencode'
         with:
