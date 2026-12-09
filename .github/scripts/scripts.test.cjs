@@ -21,7 +21,7 @@ x
 ### 没有跑(以及原因)
 - 线上冒烟:归 owner
 `;
-const base = { branch: 'claude/12-x', title: 'feat: x', body: good, labels: [], files: ['a.ts'], issueState: async (n) => (n === 12 ? 'open' : null) };
+const base = { branch: 'claude/12-x', title: 'feat: x', body: good, labels: [], files: ['a.ts'], issueState: (n) => Promise.resolve(n === 12 ? 'open' : null) };
 const errs = (over) => checkPr({ ...base, ...over });
 const has = async (over, s) => assert.ok((await errs(over)).some((e) => e.includes(s)), s);
 
