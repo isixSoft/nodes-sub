@@ -1,0 +1,42 @@
+# PR 规则检查:分支名、关联 Issue、验收清单、验证记录、修 bug 带测试。
+# 规则正文在 AGENTS.md,判断逻辑在 .github/scripts/pr-rules.cjs。
+#
+# 这是 main 的必需检查(job 名 pr-rules)。改 PR 正文(edited)也会重跑,
+# 所以补完验证记录不用重新推代码。
+
+name: PR 规则检查
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  pr-rules:
+    name: pr-rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # 只取 main 上的脚本,不用 PR 分支里的版本:否则 PR 可以顺手把检查改松再让它自己过。
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts
+      # 例外:引入这套规则的那个 PR 本身,main 上还没有脚本,只能用 PR 里的。
+      - if: hashFiles('.github/scripts/pr-rules.cjs') == ''
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const run = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/pr-rules.cjs`);
+            await run({ github, context, core });
