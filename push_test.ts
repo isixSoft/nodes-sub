@@ -10,6 +10,9 @@
 import { getNodes, saveNodes } from "./kv.ts";
 import { handlePush } from "./routes/push.ts";
 
+// 跟 routes/pools_test.ts 一样自带测试密钥:handlePush 拒绝空 PUSH_KEY,
+// 不能依赖跑测试的人(或 CI)事先设好环境变量。
+if (!Deno.env.get("PUSH_KEY")) Deno.env.set("PUSH_KEY", "test-key");
 const KEY = Deno.env.get("PUSH_KEY") ?? "";
 const auth = { authorization: `Bearer ${KEY}` };
 const get = (q = "") =>

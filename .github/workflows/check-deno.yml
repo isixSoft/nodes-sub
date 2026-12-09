@@ -53,5 +53,7 @@ jobs:
 
       # 必须带 -A:free_test.ts 里有个用例会起一个本地 HTTP 服务,
       # 模拟"源返回 HTML 而不是节点文件"这种坏法,没有 --allow-net 跑不起来。
+      # 必须带 --unstable-kv:push_test / switch_test / subscribe_merge_test 会打开
+      # Deno KV,不带这个参数 Deno.openKv 不存在(09-06 起 CI 一直红就是因为这个)。
       - name: 测试
-        run: deno test -A
+        run: deno test -A --unstable-kv

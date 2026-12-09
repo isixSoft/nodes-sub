@@ -112,7 +112,7 @@ export async function importKvToNeon(): Promise<{ ok: boolean; msg: string }> {
 
     // 复制 KV 中仍存在的日志缓冲到 access_log（幂等）。
     let importedLogs = 0;
-    for await (const e of kv.list<any>({ prefix: ["log"] })) {
+    for await (const e of kv.list<Record<string, unknown>>({ prefix: ["log"] })) {
       const seq = Number(e.key[1]);
       const v = e.value ?? {};
       if (!Number.isFinite(seq)) continue;
