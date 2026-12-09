@@ -3,9 +3,12 @@
 //
 // 覆盖:鉴权 401、方法 405、路径 404、format 限制 400、未配置 DB 时 503,
 // 以及响应字段白名单(不带密钥)。真实数据路径由 pool_store_test.ts 覆盖。
+// PATCH /pools/{poolId}(Issue #41)用内存后端(pool_store_memory.ts)注入,不连 Neon。
 
-import { handlePools, toNodeView, toPoolView } from "./pools.ts";
-import type { PoolNode, PoolRecord } from "../pool_store.ts";
+import { createPoolsHandler, handlePools, toNodeView, toPoolView } from "./pools.ts";
+import { createPoolStore, type PoolNode, type PoolRecord } from "../pool_store.ts";
+import { MemoryBackend } from "../pool_store_memory.ts";
+import { MAX_FILTER_RULE_LENGTH, MAX_FILTER_RULES } from "../pool_filter.ts";
 
 // 与 /push /switch /free/* 一样,鉴权从 app_settings/env 取 PUSH_KEY。
 Deno.env.set("PUSH_KEY", "test-key");
@@ -102,8 +105,7 @@ Deno.test("publish 参数校验:非法 JSON / mode / nodes 返回 400（有存�
 });
 
 Deno.test("路径:未知 /pools 子路径返回 404", async () => {
-  const res = await request("/pools/paid-primary", { headers: AUTH });
-  eq(res.status, 404, "缺 /nodes 应 404");
+  // /pools/{poolId} 自 Issue #41 起是 PATCH 接口,GET 改为 405(见下面 PATCH 测试),不再是 404。
   const extra = await request("/pools/paid-primary/nodes/extra", { headers: AUTH });
   eq(extra.status, 404, "多余层级应 404");
 });
@@ -143,4 +145,153 @@ Deno.test("字段白名单:池/节点视图包含管理所需字段且不夹带 
   eq(n.enabled, true, "停用状态可见");
   eq(n.batchTag, "batch-1", "批次标签可见");
   eq(n.meta, { region: "us" }, "meta 透传");
+});
+
+// ========== Issue #41: PATCH /pools/{poolId}(规格 POOL_MVP_SPEC 4.2) ==========
+
+function memoryHandler(enabled = true) {
+  const backend = new MemoryBackend(["paid-primary", "free-published"]);
+  const store = createPoolStore(backend);
+  const handle = createPoolsHandler({ store, enabled });
+  const call = (path: string, init: RequestInit = {}) =>
+    handle(new Request(`http://localhost${path}`, init), new URL(`http://localhost${path}`));
+  const patch = (path: string, body: unknown, headers: Record<string, string> = AUTH) =>
+    call(path, {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  return { backend, call, patch };
+}
+
+Deno.test("PATCH 鉴权:缺少/错误 Bearer 是 401,且不写库", async () => {
+  const { backend, patch } = memoryHandler();
+  for (const headers of [{}, { authorization: "Bearer wrong" }] as Record<string, string>[]) {
+    const res = await patch("/pools/paid-primary", { filterExclude: ["x"] }, headers);
+    eq(res.status, 401, `应拒绝 ${JSON.stringify(headers)}`);
+    await res.body?.cancel();
+  }
+  eq(backend.writes, [], "401 不能写库");
+});
+
+Deno.test("PATCH 方法:/pools/{poolId} 只允许 PATCH,其它 405 且带 Allow", async () => {
+  const { call } = memoryHandler();
+  for (const method of ["GET", "POST", "PUT", "DELETE"]) {
+    const res = await call("/pools/paid-primary", { method, headers: AUTH });
+    eq(res.status, 405, `${method} 应 405`);
+    eq(res.headers.get("allow"), "PATCH", "Allow 头");
+    await res.body?.cancel();
+  }
+  // 全局 handlePools(无 DB)上 GET 也是 405,而不是 503/404。
+  const res = await request("/pools/paid-primary", { headers: AUTH });
+  eq(res.status, 405, "GET /pools/{poolId} 应 405");
+  await res.body?.cancel();
+});
+
+Deno.test("PATCH 400:非法 JSON / 非对象 / 空 / 多余字段 / 非数组 / 非字符串 / 超限,且不写库", async () => {
+  const { backend, patch } = memoryHandler();
+  const long = "a".repeat(MAX_FILTER_RULE_LENGTH + 1);
+  const tooMany = Array.from({ length: MAX_FILTER_RULES + 1 }, (_, i) => `rule-${i}`);
+  const cases: [string, unknown][] = [
+    ["非法 JSON", "{"],
+    ["数组请求体", []],
+    ["null 请求体", null],
+    ["两个字段都没给", {}],
+    ["多余字段", { filterExclude: [], name: "x" }],
+    ["改别的字段", { priority: 1 }],
+    ["filterInclude 是字符串", { filterInclude: "abc" }],
+    ["filterExclude 是 null", { filterExclude: null }],
+    ["filterExclude 是对象", { filterExclude: { a: 1 } }],
+    ["元素是数字", { filterInclude: ["ok", 1] }],
+    ["元素是 null", { filterExclude: [null] }],
+    ["单条超长", { filterInclude: [long] }],
+    ["条数超限", { filterExclude: tooMany }],
+  ];
+  for (const [label, body] of cases) {
+    const res = await patch("/pools/paid-primary", body);
+    eq(res.status, 400, `${label} 应 400`);
+    const j = await res.json();
+    eq(typeof j.error, "string", `${label} 应有 error 说明`);
+  }
+  eq(backend.writes, [], "400 不能写库");
+  eq(backend.pools.get("paid-primary")?.filterExclude, [], "规则未变");
+});
+
+Deno.test("PATCH 上限边界:恰好 100 条、单条恰好 200 字符可以写入;空白条目不计数", async () => {
+  const { patch } = memoryHandler();
+  const exact = Array.from({ length: MAX_FILTER_RULES }, (_, i) => `r${i}`);
+  const res = await patch("/pools/paid-primary", {
+    filterInclude: [...exact, "   ", ""],
+    filterExclude: ["  " + "b".repeat(MAX_FILTER_RULE_LENGTH) + "  "],
+  });
+  eq(res.status, 200, "边界值应 200");
+  const j = await res.json();
+  eq(j.pool.filterInclude.length, MAX_FILTER_RULES, "空白条目被丢掉,不占名额");
+  eq(j.pool.filterExclude, ["b".repeat(MAX_FILTER_RULE_LENGTH)], "trim 后长度按 200 算");
+});
+
+Deno.test("PATCH 404:池不存在;400:poolId 非法 URL 编码", async () => {
+  const { backend, patch } = memoryHandler();
+  const missing = await patch("/pools/no-such-pool", { filterExclude: ["x"] });
+  eq(missing.status, 404, "不存在的池应 404");
+  await missing.body?.cancel();
+  eq(backend.pools.has("no-such-pool"), false, "不能顺手建池");
+
+  const bad = await patch("/pools/%E0%A4%A", { filterExclude: ["x"] });
+  eq(bad.status, 400, "非法编码应 400");
+  await bad.body?.cancel();
+});
+
+Deno.test("PATCH 503:没有存储后端(注入 + 全局 handlePools)", async () => {
+  const { patch } = memoryHandler(false);
+  const res = await patch("/pools/paid-primary", { filterExclude: ["x"] });
+  eq(res.status, 503, "注入 enabled=false 应 503");
+  await res.body?.cancel();
+
+  if (!Deno.env.get("DATABASE_URL")) {
+    const g = await request("/pools/paid-primary", {
+      method: "PATCH",
+      headers: { ...AUTH, "content-type": "application/json" },
+      body: JSON.stringify({ filterExclude: ["x"] }),
+    });
+    eq(g.status, 503, "全局 handlePools 无 DB 应 503");
+    await g.body?.cancel();
+  }
+});
+
+Deno.test("PATCH 成功:返回池摘要,GET /pools 读回新规则;只改给出的字段,不动节点和别的池", async () => {
+  const { backend, call, patch } = memoryHandler();
+  backend.pools.set("paid-primary", {
+    ...backend.pools.get("paid-primary")!,
+    filterInclude: ["keep-me"],
+    filterExclude: ["old"],
+  });
+  backend.nodes.set("paid-primary", new Map([["h1", { ...node, uriHash: "h1" }]]));
+
+  const res = await patch("/pools/paid-primary", { filterExclude: ["  example-exclude  ", "", "ss://*"] });
+  eq(res.status, 200, "PATCH 应 200");
+  const j = await res.json();
+  eq(j.ok, true, "ok");
+  eq(Object.keys(j.pool), Object.keys(toPoolView(pool)), "返回字段同 toPoolView");
+  eq(j.pool.id, "paid-primary", "pool.id");
+  eq(j.pool.filterExclude, ["example-exclude", "ss://*"], "exclude 规范化后整体替换");
+  eq(j.pool.filterInclude, ["keep-me"], "没给的 include 保持原值");
+
+  const list = await call("/pools", { headers: AUTH });
+  eq(list.status, 200, "GET /pools 应 200");
+  const lj = await list.json();
+  const got = lj.pools.find((p: { id: string }) => p.id === "paid-primary");
+  eq(got.filterExclude, ["example-exclude", "ss://*"], "GET /pools 读回新 exclude");
+  eq(got.filterInclude, ["keep-me"], "GET /pools 读回原 include");
+  const other = lj.pools.find((p: { id: string }) => p.id === "free-published");
+  eq([other.filterInclude, other.filterExclude], [[], []], "别的池不受影响");
+
+  eq(backend.nodes.get("paid-primary")?.size, 1, "已有节点不被重写/删除");
+  eq(backend.writes, ["filters:paid-primary"], "只写了目标池的过滤规则");
+
+  // 传 [] 清空 = 关闭该侧过滤
+  const clear = await patch("/pools/paid-primary", { filterInclude: [], filterExclude: [] });
+  eq(clear.status, 200, "清空应 200");
+  const cj = await clear.json();
+  eq([cj.pool.filterInclude, cj.pool.filterExclude], [[], []], "两侧都清空");
 });

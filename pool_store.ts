@@ -3,7 +3,8 @@
 // 范围:
 //   - 只按 poolId 读/写 pool_nodes,**任何操作都不会碰别的池**;
 //   - 复用 pools.ts 的 ensurePoolSchema()(建表逻辑只有一份);
-//   - 不接运行时路由:现有 /config /push /l/... /free/* /switch 行为不变。
+//   - 不接运行时路由:现有 /config /push /l/... /free/* /switch 行为不变;
+//   - 池行本身只有一个写路径:updatePoolFilterRules(Issue #41,只改两列过滤规则)。
 //
 // 关键约定:
 //   - 所有函数都先过 requirePoolId():缺 poolId / 空串 / 纯空白一律拒绝;
@@ -26,8 +27,10 @@ import {
 } from "./pools.ts";
 import {
   hasActiveUrlFilterRules,
+  type PoolFilterPatch,
   shouldKeepUriByUrlFilter,
   type UrlFilterRules,
+  validatePoolFilterPatch,
 } from "./pool_filter.ts";
 
 const DATABASE_URL = Deno.env.get("DATABASE_URL") ?? "";
@@ -128,6 +131,7 @@ export interface PreparedPoolNode {
 export type PoolStoreErrorCode =
   | "invalid_pool_id"
   | "invalid_nodes"
+  | "invalid_filter"
   | "no_database"
   | "pool_not_found";
 
@@ -308,6 +312,11 @@ export interface PoolStoreBackend {
   maxPoolNodeSortOrder(poolId: string): Promise<number>;
   replacePoolNodes(poolId: string, rows: readonly PreparedPoolNode[]): Promise<void>;
   appendPoolNodes(poolId: string, rows: readonly PreparedPoolNode[]): Promise<void>;
+  /**
+   * 只改 pools 行的 filter_include / filter_exclude(patch 里没出现的字段保持原值)
+   * 和 updated_at;不碰 pool_nodes。返回是否真的更新到了一行(池不存在 => false)。
+   */
+  updatePoolFilters(poolId: string, patch: PoolFilterPatch): Promise<boolean>;
 }
 
 function resolveListOptions(opts: PoolNodeListOptions = {}): ResolvedPoolNodeListOptions {
@@ -474,6 +483,24 @@ function makeNeonPoolBackend(): PoolStoreBackend {
       }
       if (jobs.length > 0) await sql.transaction(jobs);
     },
+
+    async updatePoolFilters(poolId: string, patch: PoolFilterPatch): Promise<boolean> {
+      if (!sql) {
+        throw new PoolStoreError("no_database", "未设置 DATABASE_URL,无法修改 pools");
+      }
+      await ensurePoolSchema();
+      // 没给的字段传 NULL,COALESCE 保留原值;给了就整体替换。
+      const inc = patch.filterInclude ? JSON.stringify(patch.filterInclude) : null;
+      const exc = patch.filterExclude ? JSON.stringify(patch.filterExclude) : null;
+      const rows = await sql`
+        UPDATE pools
+        SET filter_include = COALESCE(${inc}::jsonb, filter_include),
+            filter_exclude = COALESCE(${exc}::jsonb, filter_exclude),
+            updated_at = now()
+        WHERE id = ${poolId}
+        RETURNING id`;
+      return (rows as unknown[]).length > 0;
+    },
   };
 }
 
@@ -556,6 +583,11 @@ export interface PoolStore {
     nodes: readonly PoolNodeInput[],
     options?: PoolWriteOptions,
   ): Promise<PoolWriteResult>;
+  /**
+   * Issue #41(规格 POOL_MVP_SPEC 4.2):改池的 URL 过滤规则。body 是未校验的请求体,
+   * 在这里严格校验(invalid_filter)。返回更新后重新读出的池。
+   */
+  updatePoolFilterRules(poolId: string, body: unknown): Promise<PoolRecord>;
 }
 
 /**
@@ -623,10 +655,27 @@ export function createPoolStore(backend: PoolStoreBackend): PoolStore {
     replacePoolNodes: (poolId, nodes, options) => write("replace", poolId, nodes, options),
 
     appendPoolNodes: (poolId, nodes, options) => write("append", poolId, nodes, options),
+
+    async updatePoolFilterRules(poolId, body) {
+      const pid = requirePoolId(poolId);
+      const v = validatePoolFilterPatch(body);
+      if (!v.ok) throw new PoolStoreError("invalid_filter", v.error);
+      if (!backend.enabled) {
+        throw new PoolStoreError("no_database", "未设置 DATABASE_URL,无法修改 pools");
+      }
+      const updated = await backend.updatePoolFilters(pid, v.patch);
+      if (!updated) throw new PoolStoreError("pool_not_found", `池不存在: ${pid}`);
+      const pool = await backend.getPool(pid);
+      // 刚更新完又读不到,只可能是并发删除;按不存在处理。
+      if (!pool) throw new PoolStoreError("pool_not_found", `池不存在: ${pid}`);
+      return pool;
+    },
   };
 }
 
-const defaultStore = createPoolStore(makeNeonPoolBackend());
+/** 生产用的默认实例(Neon 后端)。路由默认用它,测试可注入别的 PoolStore。 */
+export const defaultPoolStore: PoolStore = createPoolStore(makeNeonPoolBackend());
+const defaultStore = defaultPoolStore;
 
 export const listPools = (): Promise<PoolRecord[]> => defaultStore.listPools();
 export const getPool = (poolId: string): Promise<PoolRecord | null> =>
@@ -649,3 +698,5 @@ export const appendPoolNodes = (
   nodes: readonly PoolNodeInput[],
   options?: PoolWriteOptions,
 ): Promise<PoolWriteResult> => defaultStore.appendPoolNodes(poolId, nodes, options);
+export const updatePoolFilterRules = (poolId: string, body: unknown): Promise<PoolRecord> =>
+  defaultStore.updatePoolFilterRules(poolId, body);

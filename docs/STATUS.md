@@ -14,6 +14,7 @@
 | Issue | 内容 | 负责 | 状态 |
 | --- | --- | --- | --- |
 | #31 | 订阅合并 0 条时回退 KV | Claude | PR 已开,等 #32(PR 36)先合 |
+| #41 | `PATCH /pools/{poolId}` 修改池的 URL 过滤规则(规格见 POOL_MVP_SPEC 4.2) | Claude | PR 已开,待 owner 合并 + 线上冒烟 |
 
 ## 已知问题
 
