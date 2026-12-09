@@ -119,6 +119,34 @@ Deno.test({
       eq(body.count, 0, "B 应为空");
     });
 
+    await t.step("PATCH 过滤规则:只改给出的字段,GET /pools 读回,节点不动(Issue #41)", async () => {
+      const res = await req(`/pools/${encodeURIComponent(poolA)}`, {
+        method: "PATCH",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ filterExclude: [" example-exclude ", ""] }),
+      });
+      eq(res.status, 200, "PATCH 应 200");
+      const body = await res.json();
+      eq(body.pool.filterExclude, ["example-exclude"], "exclude 规范化");
+      eq(body.pool.filterInclude, [], "include 保持原值");
+      eq(body.pool.nodeCount, 2, "节点不被重写");
+
+      const list = await req("/pools", { headers: AUTH });
+      const found = (await list.json()).pools.find((p: { id: string }) => p.id === poolA);
+      eq(found.filterExclude, ["example-exclude"], "GET /pools 读回");
+      const other = (await (await req("/pools", { headers: AUTH })).json()).pools
+        .find((p: { id: string }) => p.id === poolB);
+      eq(other.filterExclude, [], "poolB 不受影响");
+
+      const missing = await req(`/pools/${encodeURIComponent(testPoolId("it-missing"))}`, {
+        method: "PATCH",
+        headers: { ...AUTH, "content-type": "application/json" },
+        body: JSON.stringify({ filterExclude: ["x"] }),
+      });
+      eq(missing.status, 404, "不存在池 PATCH 404");
+      await missing.body?.cancel();
+    });
+
     await t.step("错误路径", async () => {
       const badAuth = await req(`/pools/${poolA}/publish`, { method: "POST", headers: { authorization: "Bearer wrong" }, body: "{}" });
       eq(badAuth.status, 401, "错误 key 401");
