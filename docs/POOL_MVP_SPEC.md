@@ -55,7 +55,7 @@
 | `publish_mode` | `TEXT`,默认 `'manual'` | TS 类型 `PoolPublishMode = "manual" \| "spigot" \| "harvest" \| "system"`。目前只存储和展示,没有代码按它改变行为。 |
 | `filter_include` | `JSONB`,默认 `[]` | URL 包含规则(字符串数组),见下面「URL 过滤」。 |
 | `filter_exclude` | `JSONB`,默认 `[]` | URL 排除规则(字符串数组)。 |
-| `updated_at` | `TIMESTAMPTZ`,默认 `now()` | 行的更新时间。目前只有插入时的默认值,代码里没有更新 `pools` 行的路径。 |
+| `updated_at` | `TIMESTAMPTZ`,默认 `now()` | 行的更新时间。插入时取默认值;`PATCH /pools/{poolId}` 改过滤规则时设为 `now()`(见下面「4.2」)。这是目前唯一更新 `pools` 行的路径。 |
 
 索引:`idx_pools_subscribe (enabled, subscribe_enabled, priority)`。
 
@@ -94,7 +94,7 @@
 - 两个列表都为空 = 过滤关闭,行为与没有过滤完全一样(默认)。
 - 匹配对象是完整 URI,不区分大小写;规则不含 `*` 时按子串匹配,含 `*` 时 `*` 匹配任意字符并整串匹配。
 - 保留条件:(没有 include 规则 或 命中任一 include)且 不命中任一 exclude。
-- 在哪里生效:`POST /pools/{poolId}/publish` 写库前(计入 `filtered`);订阅合并时每个池先过滤再去重。`/push` 镜像和后台同步写 paid-primary 时**不**过滤。
+- 在哪里生效:`POST /pools/{poolId}/publish` 写库前(计入 `filtered`);订阅合并时每个池先过滤再去重。`/push` 镜像和后台同步写 paid-primary 时**不**过滤。 规则用 `PATCH /pools/{poolId}` 修改,见 4.2。
 
 ### 默认池种子(`pools.ts` 的 `DEFAULT_POOLS`)
 
@@ -114,6 +114,60 @@
 - 按 `uri_hash` 去重,靠前的池(付费主力)赢;最多输出 `SUBSCRIBE_MERGE_CAP = 99` 条。
 - 回退 KV 的情况(当前代码):没配 `DATABASE_URL`;没有符合条件的池;读池抛异常(记 `console.warn`)。
   合并结果为 0 条时**当前代码不回退**,直接输出空订阅 —— 见下面「已定决定」第 2 条。
+
+## 4.2 修改池的 URL 过滤规则:`PATCH /pools/{poolId}`(Issue #41)
+
+> 来源:Issue #41。本节先于代码提交;代码和本节不一致时,以本节为准修代码。
+
+只能改两个字段:`filterInclude`、`filterExclude`。池的其它字段(名称、优先级、开关等)不能通过这个接口改。
+
+**请求**
+
+```
+PATCH /pools/{poolId}
+Authorization: Bearer <PUSH_KEY>
+content-type: application/json
+
+{ "filterInclude": ["..."], "filterExclude": ["..."] }
+```
+
+- 两个字段都可选,但**至少给一个**;没给的那个保持原值不变。
+- 给了就是**整体替换**该列表(不是追加)。传 `[]` 表示清空;两个都清空 = 该池过滤关闭。
+- 每个字段必须是数组,数组元素必须是字符串;`null`、对象、数字等都拒绝。
+- 规范化复用 `pool_filter.ts` 的 `normalizeFilterRules`:每条 trim,丢掉空白条目,保持原顺序,不去重。
+- 上限(常量在 `pool_filter.ts`):
+  - 每侧(include / exclude 各自)规范化后**最多 100 条**(`MAX_FILTER_RULES`);
+  - 单条规则 trim 后**最多 200 字符**(`MAX_FILTER_RULE_LENGTH`)。
+- 请求体里出现这两个以外的任何字段 → 400(不静默忽略,避免以为改了其实没改)。
+- `poolId` 同其它池接口:URL 解码后过 `requirePoolId()`(非空,最长 128 字符)。
+
+**成功返回** `200`:
+
+```json
+{ "ok": true, "pool": { "id": "...", "filterInclude": [...], "filterExclude": [...], "...": "其余同 GET /pools 的池视图" } }
+```
+
+`pool` 是更新后重新读出来的池摘要(`toPoolView`,字段同 `GET /pools` 里 `pools[]` 的每一项)。
+
+**错误码**(按判断顺序):
+
+| 状态 | 情况 |
+| --- | --- |
+| 401 | 缺少或错误的 `Authorization: Bearer <PUSH_KEY>`(先于一切判断,不泄露池是否存在) |
+| 405 | `/pools/{poolId}` 用了 `PATCH` 以外的方法(响应头 `Allow: PATCH`)。在此之前 `GET /pools/{poolId}` 返回 404,现在改为 405 |
+| 503 | 未配置 `DATABASE_URL`,没有存储后端 |
+| 400 | `poolId` 不是合法 URL 编码 / 为空 / 过长;请求体不是合法 JSON 或不是对象;两个字段都没给;有多余字段;字段不是数组;元素不是字符串;超过上限 |
+| 404 | 池不存在 |
+| 500 | 写库失败(只返回通用信息,细节记日志) |
+
+错误响应体统一是 `{ "error": "<说明>" }`。
+
+**生效时机**
+
+- 只改 `pools` 行的 `filter_include` / `filter_exclude` 和 `updated_at`,**不重写、不删除池里已有的节点**,`nodeCount` 不变。
+- 订阅合并(`/l/...`)每次请求都重新读池规则,所以**下一次订阅请求**就按新规则过滤输出。
+- `POST /pools/{poolId}/publish` 在**下一次发布**时按新规则过滤写入。
+- `/push` 镜像和后台同步写 paid-primary 时仍然不过滤(与 4.1 一致)。
 
 ## 已知缺口(2026-12-09)
 
