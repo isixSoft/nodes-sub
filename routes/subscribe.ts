@@ -95,7 +95,8 @@ const defaultSubscribeNodeDeps: SubscribeNodeDeps = {
 /**
  * Merge subscribe-enabled pools for /l subscription output.
  * Returns merged URI lines capped to SUBSCRIBE_MERGE_CAP.
- * Returns null when pool merge is not active/available so caller can fall back to KV.
+ * Returns null when pool merge is not active/available, or merged to 0 lines
+ * (empty pools / all nodes URL-filtered, Issue #31), so caller can fall back to KV.
  */
 export async function mergeSubscribeNodesFromPools(
   loadPoolSources: SubscribeNodeDeps["loadPoolSources"] = loadSubscribePoolSources,
@@ -103,7 +104,17 @@ export async function mergeSubscribeNodesFromPools(
   try {
     const sources = await loadPoolSources();
     if (sources === null) return null;
-    return mergeSubscribeNodeUris(sources, SUBSCRIBE_MERGE_CAP);
+    const merged = mergeSubscribeNodeUris(sources, SUBSCRIBE_MERGE_CAP);
+    if (merged.length === 0) {
+      // Issue #31: 0 merged lines => fall back to KV. Log the reason only (never URIs/secrets).
+      const hadNodes = sources.some((s) =>
+        s.pool.enabled && s.pool.subscribeEnabled && s.nodes.some((n) => (n.uri ?? "").trim() !== "")
+      );
+      const reason = hadNodes ? "all-filtered" : "empty";
+      console.warn(`[subscribe] pool merge empty (${reason}), fallback to KV`);
+      return null;
+    }
+    return merged;
   } catch (e) {
     console.warn("[subscribe] pool merge failed, fallback to KV:", e instanceof Error ? e.message : String(e));
     return null;
