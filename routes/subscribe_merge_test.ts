@@ -220,3 +220,92 @@ Deno.test("subscribe resolve (#31): KV also empty => same as pre-fix 'no nodes' 
   const res = renderFormat(undefined, result);
   eq(res.status, 200, "rendering empty nodes must not 500");
 });
+
+// ---- Issue #53: paid-primary 落后于 KV(镜像失败 / 池是空的)时,付费部分用 KV ----
+
+function decodeLines(b64: string): string[] {
+  return b64 ? atob(b64).split("\n").filter(Boolean) : [];
+}
+
+const T0 = Date.parse("2026-12-10T00:00:00Z");
+const KV_FRESH = {
+  content: "vless://kv-a@h1:443#kv-a\n#OFF# vless://kv-off@h2:443#off\ntrojan://kv-b@h3:443#kv-b",
+  updatedAt: T0 + 60_000,
+};
+const FREE_SRC: MergePoolSource = {
+  pool: { id: "free-published", priority: 100, enabled: true, subscribeEnabled: true },
+  nodes: [{ uri: "ss://free-1#free", uriHash: "f1", updatedAt: new Date(T0).toISOString() }],
+};
+
+Deno.test("subscribe resolve (#53): paid-primary older than KV => KV nodes replace the paid part, free kept", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        {
+          pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+          nodes: [{ uri: "vless://stale@old:443#stale", uriHash: "s", updatedAt: new Date(T0).toISOString() }],
+        },
+        FREE_SRC,
+      ], KV_NODES),
+      readKvSnapshot: () => Promise.resolve(KV_FRESH),
+    })
+  );
+  eq(
+    decodeLines(result),
+    ["vless://kv-a@h1:443#kv-a", "trojan://kv-b@h3:443#kv-b", "ss://free-1#free"],
+    "stale paid-primary replaced by KV (disabled #OFF# line dropped), free pool still merged after it",
+  );
+  const hits = warns.filter((w) => w.includes("paid-primary stale"));
+  eq(hits.length, 1, "one log line for the stale paid pool");
+  eq(hits.some((w) => w.includes("://")), false, "log must not contain node URIs");
+});
+
+Deno.test("subscribe resolve (#53): paid-primary empty but free has nodes => KV paid nodes still served", async () => {
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [] },
+        FREE_SRC,
+      ], KV_NODES),
+      readKvSnapshot: () => Promise.resolve(KV_FRESH),
+    })
+  );
+  eq(
+    decodeLines(result),
+    ["vless://kv-a@h1:443#kv-a", "trojan://kv-b@h3:443#kv-b", "ss://free-1#free"],
+    "empty paid-primary must not leave family with free nodes only",
+  );
+});
+
+Deno.test("subscribe resolve (#53): paid-primary up to date => pool nodes used as before", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        {
+          pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+          // 池比 KV 早 3 秒,在容差内(两边时钟不同源),不算落后
+          nodes: [{ uri: "vless://pool@p:443#pool", uriHash: "p", updatedAt: new Date(KV_FRESH.updatedAt - 3000).toISOString() }],
+        },
+        FREE_SRC,
+      ], KV_NODES),
+      readKvSnapshot: () => Promise.resolve(KV_FRESH),
+    })
+  );
+  eq(decodeLines(result), ["vless://pool@p:443#pool", "ss://free-1#free"], "fresh pool wins");
+  eq(warns.some((w) => w.includes("paid-primary stale")), false, "no stale log");
+});
+
+Deno.test("subscribe resolve (#53): KV empty => paid-primary kept even if older", async () => {
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        {
+          pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+          nodes: [{ uri: "vless://pool@p:443#pool", uriHash: "p", updatedAt: new Date(T0).toISOString() }],
+        },
+      ], ""),
+      readKvSnapshot: () => Promise.resolve({ content: "", updatedAt: T0 + 60_000 }),
+    })
+  );
+  eq(decodeLines(result), ["vless://pool@p:443#pool"], "never replace pool nodes with nothing");
+});
