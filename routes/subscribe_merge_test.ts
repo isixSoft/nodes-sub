@@ -220,3 +220,36 @@ Deno.test("subscribe resolve (#31): KV also empty => same as pre-fix 'no nodes' 
   const res = renderFormat(undefined, result);
   eq(res.status, 200, "rendering empty nodes must not 500");
 });
+
+// ---------- P-007 (Issue #55): reading pools throws => fall back to KV, one warning, no URIs/secrets ----------
+
+Deno.test("subscribe resolve (P-007): pool read throws => KV nodes, exactly one 'fallback to KV' warning", async () => {
+  let kvReads = 0;
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      loadPoolSources: () => Promise.reject(new Error("pool store unavailable")),
+      readKvNodes: () => {
+        kvReads++;
+        return Promise.resolve(KV_NODES);
+      },
+    })
+  );
+  eq(result, KV_NODES, "pool read failure must fall back to KV nodes");
+  eq(kvReads, 1, "KV read exactly once");
+  eq(warns.length, 1, "exactly one warning in total");
+  eq(warns[0].includes("fallback to KV"), true, "warning says 'fallback to KV'");
+  eq(warns[0].includes("://"), false, "warning must not contain URIs");
+  eq(warns.some((w) => w.includes("kv-node")), false, "warning must not contain KV node content");
+});
+
+Deno.test("subscribe resolve (P-007): non-Error throw => KV nodes, one warning without URIs", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      loadPoolSources: () => Promise.reject("timeout"),
+      readKvNodes: () => Promise.resolve(KV_NODES),
+    })
+  );
+  eq(result, KV_NODES, "string rejection must also fall back to KV nodes");
+  eq(warns.length, 1, "exactly one warning in total");
+  eq(warns[0].includes("fallback to KV") && !warns[0].includes("://"), true, "one fallback warning, no URIs");
+});
