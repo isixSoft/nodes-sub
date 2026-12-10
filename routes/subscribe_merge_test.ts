@@ -1,4 +1,5 @@
-import { mergeSubscribeNodeUris, SUBSCRIBE_MERGE_CAP } from "./subscribe.ts";
+import { type MergePoolSource, mergeSubscribeNodeUris, resolveSubscribeNodes, SUBSCRIBE_MERGE_CAP } from "./subscribe.ts";
+import { renderFormat } from "../formats.ts";
 
 function eq(got: unknown, want: unknown, msg: string) {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -145,4 +146,77 @@ Deno.test("subscribe merge: filtering happens before cap (removed nodes do not c
   eq(got[98], "vless://keep-98#k98", "99th kept");
   eq(got.includes("vless://keep-99#k99"), false, "cap trims included nodes after filtering");
   eq(got.some((u) => u.includes("drop-")), false, "filtered nodes never appear");
+});
+// ---------- Issue #31: merged result 0 lines => fall back to KV, with one log line ----------
+
+const KV_NODES = btoa("vless://kv-node-1#kv\nss://kv-node-2#kv\n");
+
+async function captureWarn<T>(fn: () => Promise<T>): Promise<{ result: T; warns: string[] }> {
+  const warns: string[] = [];
+  const orig = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warns.push(args.map(String).join(" "));
+  };
+  try {
+    return { result: await fn(), warns };
+  } finally {
+    console.warn = orig;
+  }
+}
+
+function deps(sources: MergePoolSource[], kvNodes: string) {
+  return {
+    loadPoolSources: () => Promise.resolve(sources),
+    readKvNodes: () => Promise.resolve(kvNodes),
+  };
+}
+
+Deno.test("subscribe resolve (#31): pool enabled but 0 nodes => KV nodes, logs 'empty'", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes(deps([
+      { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [] },
+      { pool: { id: "free-published", priority: 100, enabled: true, subscribeEnabled: true }, nodes: [] },
+    ], KV_NODES))
+  );
+  eq(result, KV_NODES, "empty pool merge must fall back to KV nodes");
+  const hits = warns.filter((w) => w.includes("pool merge empty"));
+  eq(hits.length, 1, "exactly one fallback log line");
+  eq(hits[0].includes("empty") && !hits[0].includes("all-filtered"), true, "reason is 'empty'");
+});
+
+Deno.test("subscribe resolve (#31): pool nodes all removed by URL filter => KV nodes, logs 'all-filtered'", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes(deps([
+      {
+        pool: {
+          id: "paid-primary",
+          priority: 10,
+          enabled: true,
+          subscribeEnabled: true,
+          filterExclude: ["*secret-host*"],
+        },
+        nodes: [
+          { uri: "vless://uuid-secret@secret-host-1:443#a", uriHash: "a" },
+          { uri: "trojan://pw-secret@secret-host-2:443#b", uriHash: "b" },
+        ],
+      },
+    ], KV_NODES))
+  );
+  eq(result, KV_NODES, "all-filtered pool merge must fall back to KV nodes");
+  const hits = warns.filter((w) => w.includes("pool merge empty"));
+  eq(hits.length, 1, "exactly one fallback log line");
+  eq(hits[0].includes("all-filtered"), true, "reason is 'all-filtered'");
+  eq(warns.some((w) => w.includes("secret") || w.includes("://")), false, "log must not contain node URIs/secrets");
+});
+
+Deno.test("subscribe resolve (#31): KV also empty => same as pre-fix 'no nodes' (empty body, no 500)", async () => {
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes(deps([
+      { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [] },
+    ], ""))
+  );
+  // Pre-fix output for an empty merge was encodeNodeLines([]) === "".
+  eq(result, "", "no nodes anywhere => empty subscription string");
+  const res = renderFormat(undefined, result);
+  eq(res.status, 200, "rendering empty nodes must not 500");
 });
