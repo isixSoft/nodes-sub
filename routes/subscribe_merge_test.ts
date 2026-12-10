@@ -220,3 +220,21 @@ Deno.test("subscribe resolve (#31): KV also empty => same as pre-fix 'no nodes' 
   const res = renderFormat(undefined, result);
   eq(res.status, 200, "rendering empty nodes must not 500");
 });
+
+// ---------- Issue #57: pool-load exception => KV fallback, warning must not echo e.message ----------
+
+Deno.test("subscribe resolve (#57): pool load throws => KV nodes, warning has no exception text", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      loadPoolSources: () => Promise.reject(new Error("bad row vless://fake-uuid@192.0.2.1:443#x key=FAKE-SECRET-123")),
+      readKvNodes: () => Promise.resolve(KV_NODES),
+    })
+  );
+  eq(result, KV_NODES, "pool load exception must fall back to KV nodes");
+  const hits = warns.filter((w) => w.includes("fallback to KV"));
+  eq(hits.length, 1, "exactly one fallback warning");
+  eq(warns.length, 1, "no other warnings");
+  eq(hits[0].includes("://"), false, "warning must not contain node URIs");
+  eq(hits[0].includes("FAKE-SECRET-123"), false, "warning must not contain secrets from e.message");
+  eq(hits[0].includes("Error"), true, "warning carries the exception type");
+});
