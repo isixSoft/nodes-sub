@@ -21,6 +21,7 @@
 
 import { neon } from "jsr:@neon/serverless";
 import type { HarvestRow } from "./health.ts";
+import type { CheckRow } from "./checks.ts";
 
 const DATABASE_URL = Deno.env.get("DATABASE_URL") ?? "";
 export const freeStoreEnabled = !!DATABASE_URL;
@@ -315,7 +316,7 @@ export interface CheckSummary {
   latestRound: number;
 }
 
-/** 给后台看的:每轮的通过率。单条节点的结果跟着 getPool 一起出,见 getPoolWithChecks。 */
+/** 每轮的通过率,给 /free/status 的 checks 用。单条节点的结果见 checkRowsFor + free/checks.ts。 */
 export async function checkSummary(): Promise<CheckSummary | null> {
   if (!sql) return null;
   await ensureTables();
@@ -329,6 +330,31 @@ export async function checkSummary(): Promise<CheckSummary | null> {
     FROM free_check GROUP BY round ORDER BY round DESC`;
   const rs = rounds as CheckSummary["rounds"];
   return { rounds: rs, latestRound: rs[0]?.round ?? 0 };
+}
+
+/**
+ * 取这些节点在保留轮次里的全部实测结果(原始行),聚合交给 free/checks.ts 的 aggregateChecks。
+ * 行数上限 = 节点数 × CHECK_ROUNDS(saveChecks 保证只留这么多轮)。
+ */
+export async function checkRowsFor(uriHashes: readonly string[]): Promise<CheckRow[]> {
+  if (!sql || uriHashes.length === 0) return [];
+  await ensureTables();
+  const out: CheckRow[] = [];
+  for (let i = 0; i < uriHashes.length; i += CHUNK) {
+    const b = uriHashes.slice(i, i + CHUNK);
+    const rows = await sql`
+      SELECT uri_hash, round::int AS round, ok, latency_ms
+      FROM free_check WHERE uri_hash = ANY(${b}::text[])`;
+    for (const r of rows as Record<string, unknown>[]) {
+      out.push({
+        uriHash: String(r.uri_hash),
+        round: Number(r.round),
+        ok: Boolean(r.ok),
+        latencyMs: r.latency_ms == null ? null : Number(r.latency_ms),
+      });
+    }
+  }
+  return out;
 }
 
 /** 清掉很久没再出现的节点。免费源的节点寿命普遍很短,不清的话表会一直涨。 */

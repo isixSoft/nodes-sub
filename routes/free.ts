@@ -16,6 +16,9 @@ import {
   type CheckResult,
   type PoolStats,
   CHECK_ROUNDS,
+  type CheckSummary,
+  checkRowsFor,
+  checkSummary,
   freeStoreEnabled,
   getPool,
   poolStats,
@@ -25,6 +28,7 @@ import {
 } from "../free/store.ts";
 import { freePanel } from "../free/ui.ts";
 import { assessHarvest, type HarvestHealth } from "../free/health.ts";
+import { aggregateChecks, attachChecks, type CheckRow, checksStatus } from "../free/checks.ts";
 import { SOURCES } from "../free/sources.ts";
 import { getAppSettings } from "../settings.ts";
 
@@ -70,23 +74,48 @@ async function harvestHealth(): Promise<HarvestHealth> {
  * GET /free/status —— 定时抓取是否正常 + 池子概况。只读,不含任何节点 URI。
  * 给 Spigot 的免费池页面用,也方便直接 curl 看一眼。
  */
-export async function handleFreeStatus(req: Request): Promise<Response> {
+export interface FreeStatusDeps {
+  enabled: boolean;
+  poolStats: () => Promise<PoolStats | null>;
+  harvestHealth: () => Promise<HarvestHealth>;
+  checkSummary: () => Promise<CheckSummary | null>;
+}
+
+const statusDeps: FreeStatusDeps = {
+  get enabled() {
+    return freeStoreEnabled;
+  },
+  poolStats,
+  harvestHealth,
+  checkSummary,
+};
+
+export async function handleFreeStatus(req: Request, deps: FreeStatusDeps = statusDeps): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   const pushKey = await getPushKey();
   if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
   if (req.method !== "GET") return new Response("Method Not Allowed", { status: 405 });
-  if (!freeStoreEnabled) {
+  if (!deps.enabled) {
     return json({ error: "未配置 DATABASE_URL,免费池没有存储后端" }, 503);
   }
-  const [stats, harvest] = await Promise.all([poolStats(), harvestHealth()]);
-  return json(freeStatusBody(stats, harvest));
+  const [stats, harvest, summary] = await Promise.all([
+    deps.poolStats(),
+    deps.harvestHealth(),
+    deps.checkSummary(),
+  ]);
+  return json(freeStatusBody(stats, harvest, new Date(), summary));
 }
 
 /**
  * /free/status 的响应体(纯函数,方便测试)。只挑计数字段,
  * 不把 PoolStats.recent / bySource 原样带出去,确保不含任何节点 URI。
  */
-export function freeStatusBody(stats: PoolStats | null, harvest: HarvestHealth, now: Date = new Date()) {
+export function freeStatusBody(
+  stats: PoolStats | null,
+  harvest: HarvestHealth,
+  now: Date = new Date(),
+  summary: CheckSummary | null = null,
+) {
   return {
     harvest,
     pool: {
@@ -94,6 +123,7 @@ export function freeStatusBody(stats: PoolStats | null, harvest: HarvestHealth, 
       creds: stats?.creds ?? 0,
       byProto: (stats?.byProto ?? []).map((p) => ({ proto: p.proto, n: p.n })),
     },
+    checks: checksStatus(summary, CHECK_ROUNDS),
     at: now.toISOString(),
   };
 }
@@ -113,16 +143,30 @@ export function freeStatusBody(stats: PoolStats | null, harvest: HarvestHealth, 
  *   days      只要最近几天还出现过的,默认 7
  *   format    uris(默认,每行一条分享链接) | base64(整段 base64,跟 /push 的格式一致) | json
  */
-export async function handleFreePool(req: Request, url: URL): Promise<Response> {
+export interface FreePoolDeps {
+  enabled: boolean;
+  getPool: typeof getPool;
+  checkRowsFor: (uriHashes: readonly string[]) => Promise<CheckRow[]>;
+}
+
+const poolDeps: FreePoolDeps = {
+  get enabled() {
+    return freeStoreEnabled;
+  },
+  getPool,
+  checkRowsFor,
+};
+
+export async function handleFreePool(req: Request, url: URL, deps: FreePoolDeps = poolDeps): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   const pushKey = await getPushKey();
   if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
-  if (!freeStoreEnabled) {
+  if (!deps.enabled) {
     return json({ error: "未配置 DATABASE_URL,免费池没有存储后端" }, 503);
   }
 
   const q = url.searchParams;
-  const rows = await getPool({
+  const rows = await deps.getPool({
     // 下限也要夹。原来只有 Math.min(…, 5000),负数会原样传进 SQL,
     // Postgres 对 LIMIT -5 是直接报错("LIMIT must not be negative")、整个接口 500。
     // 接口本身有 PUSH_KEY 鉴权,不是安全问题,但没道理让一个手滑的参数把接口打挂。
@@ -133,7 +177,11 @@ export async function handleFreePool(req: Request, url: URL): Promise<Response> 
   });
 
   const format = q.get("format") ?? "uris";
-  if (format === "json") return json({ count: rows.length, nodes: rows });
+  if (format === "json") {
+    // 实测字段(lastOk 等)只在 json 里有,见 docs/FREE_STATUS.md 的 Issue #61 一节
+    const checks = aggregateChecks(await deps.checkRowsFor(rows.map((r) => r.uriHash)));
+    return json({ count: rows.length, nodes: attachChecks(rows, checks) });
+  }
 
   const text = rows.map((r) => r.uri).join("\n") + (rows.length ? "\n" : "");
   if (format === "base64") {
