@@ -4,7 +4,6 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { checkPr } = require('./pr-rules.cjs');
-const gate = require('./review-gate.cjs');
 
 const good = `## 关联 Issue
 Closes #12
@@ -55,17 +54,3 @@ test('原样的 PR 模板不通过', async () => {
   assert.ok(e.some((x) => x.includes('实际跑过')));
 });
 
-test('审查结论解析', () => {
-  assert.strictEqual(gate.parseVerdict('x\nREVIEW-VERDICT: APPROVE'), 'APPROVE');
-  assert.strictEqual(gate.parseVerdict('REVIEW-VERDICT: APPROVE\nREVIEW-VERDICT: REQUEST_CHANGES'), 'REQUEST_CHANGES');
-  assert.strictEqual(gate.parseVerdict('没有结论'), null);
-});
-test('只认本次运行之后 bot 发的结论', () => {
-  const cs = [
-    { user: { type: 'Bot' }, created_at: '2026-01-01T00:00:00Z', body: 'REVIEW-VERDICT: APPROVE', html_url: 'old' },
-    { user: { type: 'User' }, created_at: '2026-01-02T00:00:00Z', body: 'REVIEW-VERDICT: APPROVE', html_url: 'human' },
-    { user: { type: 'Bot' }, created_at: '2026-01-02T00:00:01Z', body: 'REVIEW-VERDICT: REQUEST_CHANGES', html_url: 'new' },
-  ];
-  assert.deepStrictEqual(gate.pickVerdictComment(cs, '2026-01-01T12:00:00Z'), { verdict: 'REQUEST_CHANGES', url: 'new' });
-  assert.strictEqual(gate.pickVerdictComment(cs.slice(0, 2), '2026-01-01T12:00:00Z'), null);
-});

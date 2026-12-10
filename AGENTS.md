@@ -12,13 +12,14 @@ OpenCode 会自动读取本文件;Claude 通过 `CLAUDE.md` 指向本文件。
 
 | 角色 | 负责 |
 | --- | --- |
-| Claude | 写 Issue(范围、验收标准、验证方法);开发服务端;修自己 PR 的 CI 和审查意见 |
-| OpenCode | 审查 Claude 的 PR(自动,见 `agent-review.yml`) |
-| owner(isixSoft) | 确认验收标准;**合并 PR(= 上线)**;线上冒烟测试;决定发版 |
+| Claude | 写 Issue(范围、验收标准、验证方法);开发服务端;修自己 PR 的 CI;审查 OpenCode 的 PR |
+| OpenCode | 按 Issue 开发(如有分配) |
+| owner(isixSoft) | 确认验收标准;审查 Claude 的 PR;**合并 PR(= 上线)**;线上冒烟测试;决定发版 |
 
 - **代理一律不合并 PR,不开启 auto-merge。** 合并就是上线,只有 owner 能做。
 - **线上 Deno 冒烟测试只由 owner 做。** 代理只跑本地测试,并在验证记录的「没有跑」里写明。
-- main 的必需检查:`check`(检查 Deno 服务)、`pr-rules`(PR 规则检查)、`agent-review`(代理审查)。
+- main 的必需检查:`check`(检查 Deno 服务)、`pr-rules`(PR 规则检查)。
+  (2026-12-10 起去掉了自动代理审查 `agent-review`:OpenCode 的 API 密钥没配,owner 决定改为人工审查。)
 
 本地检查命令(提 PR 前至少跑这三条,结果写进验证记录):
 
@@ -39,7 +40,7 @@ PUSH_KEY=test deno test -A --unstable-kv
 3. **从最新的 main 拉分支。** 永远不直接推 main(main 有规则保护,推也推不上去)。
 4. **PR 按模板写**(`.github/pull_request_template.md`):关联 Issue、验收清单逐条打勾、
    验证记录写清「实际跑过」和「没有跑」。「PR 规则检查」会逐项检查,不过就合不进去。
-5. **等检查全绿 + 对方代理审查通过。** 见第 3 节。
+5. **等检查全绿 + 审查通过。** 见第 3 节。
 6. **合并后收尾:** Issue 被 `Closes #` 自动关闭;如果这件事改变了项目状态,
    在同一个 PR 里更新 `docs/STATUS.md` 对应的那一行。
 
@@ -57,8 +58,8 @@ PUSH_KEY=test deno test -A --unstable-kv
 
 ## 3. 审查与合并
 
-- 谁写谁不审:`claude/*` 由 OpenCode 审,`opencode/*` 由 Claude 审。审查由 GitHub Actions
-  自动触发(`.github/workflows/agent-review.yml`),每次推新提交都会重审。
+- 谁写谁不审:`claude/*` 由 owner 审(合并前看一眼 PR 正文和验证记录),`opencode/*` 由 Claude 审。
+  不再有自动审查的 GitHub Actions 工作流。
 - 审查只给两种结论:`APPROVE` 或 `REQUEST_CHANGES`。只有「不改就不能合」的问题才算 blocking。
   审查要核对:验收标准是否真的满足、正确性、回归风险、bug 修复是否带测试、是否违反本文件。
 - main 的必需检查(缺一不可):见下面「本仓库」一节。
@@ -69,5 +70,5 @@ PUSH_KEY=test deno test -A --unstable-kv
 ## 4. 失败了怎么办
 
 - CI 红了:PR 的作者负责修。先找根因,不要盲目重跑。
-- 审查要求修改:作者按意见修,修完推上去会自动重审。有异议就在 PR 里回复说明,不要硬推。
+- 审查要求修改:作者按意见修,修完推上去后请审查者再看。有异议就在 PR 里回复说明,不要硬推。
 - **同一个 PR 修了 3 次还不过,停手**,在 PR 里写清楚卡在哪里,@owner,等人来决定。不要无限循环。
