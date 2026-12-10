@@ -65,7 +65,7 @@ Deno.serve(async (req: Request) => {
   // Spigot 客户端用季度 access code 换配置（白名单字段）
   if (path === "/config") return await handleConfig(req);
 
-  // 多池只读管理接口(PUSH_KEY 鉴权):池列表 / 单池节点
+  // 多池管理接口(PUSH_KEY 鉴权):池列表 / 单池节点 / 发布 / 改过滤规则(见 routes/pools.ts)
   if (path === "/pools" || path.startsWith("/pools/")) {
     return await handlePools(req, url);
   }

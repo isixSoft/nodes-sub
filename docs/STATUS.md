@@ -13,7 +13,7 @@
 
 | Issue | 内容 | 负责 | 状态 |
 | --- | --- | --- | --- |
-| | | | |
+| #41 | `PATCH /pools/{poolId}` 修改池的 URL 过滤规则(规格见 POOL_MVP_SPEC 4.2) | Claude | PR 已开,待 owner 合并 + 线上冒烟 |
 
 ## 已知问题
 
