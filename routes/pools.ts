@@ -1,23 +1,24 @@
-// routes/pools.ts — P-004:多池只读管理接口。
+// routes/pools.ts — 多池管理接口(P-004 / P-005 / Issue #41)。
 //
-//   GET /pools                  池列表 + 节点数/状态(不含任何密钥)
-//   GET /pools/{poolId}/nodes   单个池的节点(管理/读取视图,默认 JSON)
+//   GET   /pools                     池列表 + 节点数/状态(不含任何密钥)
+//   GET   /pools/{poolId}/nodes      单个池的节点(管理/读取视图,默认 JSON)
+//   POST  /pools/{poolId}/publish    发布节点到单个池(replace / append)
+//   PATCH /pools/{poolId}            只改该池的 filterInclude / filterExclude(规格 POOL_MVP_SPEC 4.2)
 //
 // 鉴权同 /push /switch /free/*:Authorization: Bearer <PUSH_KEY>。
 //
-// 这里**只读**:没有任何写库调用,也不改 /push /l/... /free/* 的现有行为。
-// 数据全部走 pool_store.ts 的池级函数,SQL 只在那一个文件里,避免出现第二份
-// "WHERE pool_id = ..." 的写法。
+// 这里**不再只读**:publish 写 pool_nodes,PATCH 写 pools 的两列过滤规则。
+// 但本文件里**没有任何 SQL**:读写全部走 pool_store.ts 的 PoolStore,SQL 只在那一个
+// 文件里,避免出现第二份 "WHERE pool_id = ..." 的写法。不改 /push /l/... /free/* 的现有行为。
+//
+// 路由通过 createPoolsHandler 注入 PoolStore,测试用内存后端(pool_store_memory.ts)。
 
 import { getAppSettings } from "../settings.ts";
 import {
-  appendPoolNodes,
-  getPool,
-  listPoolNodes,
-  listPools,
-  replacePoolNodes,
+  defaultPoolStore,
   type PoolNode,
   type PoolRecord,
+  type PoolStore,
   PoolStoreError,
   poolStoreEnabled,
 } from "../pool_store.ts";
@@ -90,12 +91,28 @@ function poolStoreErrorToResponse(e: unknown): Response | null {
   if (!(e instanceof PoolStoreError)) return null;
   if (e.code === "invalid_pool_id") return json({ error: e.message }, 400);
   if (e.code === "invalid_nodes") return json({ error: e.message }, 400);
+  if (e.code === "invalid_filter") return json({ error: e.message }, 400);
   if (e.code === "pool_not_found") return json({ error: e.message }, 404);
   if (e.code === "no_database") return json({ error: "未配置 DATABASE_URL,pools 没有存储后端" }, 503);
   return json({ error: e.message }, 500);
 }
 
-export async function handlePools(req: Request, url: URL): Promise<Response> {
+export interface PoolsHandlerDeps {
+  store: PoolStore;
+  /** 是否有存储后端(DATABASE_URL);false 时所有数据接口返回 503。 */
+  enabled: boolean;
+}
+
+const NO_DB_ERROR = "未配置 DATABASE_URL,pools 没有存储后端";
+
+export function createPoolsHandler(deps: PoolsHandlerDeps) {
+  return (req: Request, url: URL) => handlePoolsWith(deps, req, url);
+}
+
+export const handlePools = createPoolsHandler({ store: defaultPoolStore, enabled: poolStoreEnabled });
+
+async function handlePoolsWith(deps: PoolsHandlerDeps, req: Request, url: URL): Promise<Response> {
+  const { store } = deps;
   // 统一鉴权：未授权不泄露池存在性/存储状态
   if (!await isPushKeyAuthed(req)) return new Response("Unauthorized", { status: 401 });
 
@@ -104,11 +121,9 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
   // ---- GET /pools ----
   if (parts.length === 1) {
     if (req.method !== "GET") return new Response("Method Not Allowed", { status: 405 });
-    if (!poolStoreEnabled) {
-      return json({ error: "未配置 DATABASE_URL,pools 没有存储后端" }, 503);
-    }
+    if (!deps.enabled) return json({ error: NO_DB_ERROR }, 503);
     try {
-      const pools = await listPools();
+      const pools = await store.listPools();
       return json({ pools: pools.map(toPoolView) });
     } catch (e) {
       console.error("[pools] 读取池列表失败:", e instanceof Error ? e.message : String(e));
@@ -123,9 +138,7 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
     if (format !== "json") {
       return json({ error: "v0 只支持 format=json" }, 400);
     }
-    if (!poolStoreEnabled) {
-      return json({ error: "未配置 DATABASE_URL,pools 没有存储后端" }, 503);
-    }
+    if (!deps.enabled) return json({ error: NO_DB_ERROR }, 503);
 
     let poolId: string;
     try {
@@ -135,9 +148,9 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
     }
 
     try {
-      const pool = await getPool(poolId);
+      const pool = await store.getPool(poolId);
       if (!pool) return json({ error: `池不存在: ${poolId}` }, 404);
-      const nodes = await listPoolNodes(pool.id, { enabledOnly: false });
+      const nodes = await store.listPoolNodes(pool.id, { enabledOnly: false });
       return json({
         pool: toPoolView(pool),
         count: nodes.length,
@@ -154,9 +167,7 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
   // ---- POST /pools/{poolId}/publish ----
   if (parts.length === 3 && parts[2] === "publish") {
     if (req.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
-    if (!poolStoreEnabled) {
-      return json({ error: "未配置 DATABASE_URL,pools 没有存储后端" }, 503);
-    }
+    if (!deps.enabled) return json({ error: NO_DB_ERROR }, 503);
 
     let poolId: string;
     try {
@@ -176,12 +187,12 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
 
     try {
       const result = parsed.mode === "replace"
-        ? await replacePoolNodes(poolId, parsed.nodes as never[], {
+        ? await store.replacePoolNodes(poolId, parsed.nodes as never[], {
           source: "spigot",
           batchTag: parsed.batchTag,
           applyUrlFilter: true,
         })
-        : await appendPoolNodes(poolId, parsed.nodes as never[], {
+        : await store.appendPoolNodes(poolId, parsed.nodes as never[], {
           source: "spigot",
           batchTag: parsed.batchTag,
           applyUrlFilter: true,
@@ -202,6 +213,39 @@ export async function handlePools(req: Request, url: URL): Promise<Response> {
       if (mapped) return mapped;
       console.error("[pools] 发布池节点失败:", e instanceof Error ? e.message : String(e));
       return json({ error: "发布池节点失败" }, 500);
+    }
+  }
+
+  // ---- PATCH /pools/{poolId}(Issue #41,规格 POOL_MVP_SPEC 4.2) ----
+  if (parts.length === 2) {
+    if (req.method !== "PATCH") {
+      return new Response("Method Not Allowed", { status: 405, headers: { allow: "PATCH" } });
+    }
+    if (!deps.enabled) return json({ error: NO_DB_ERROR }, 503);
+
+    let poolId: string;
+    try {
+      poolId = decodeURIComponent(parts[1]);
+    } catch {
+      return json({ error: "poolId 不是合法的 URL 编码" }, 400);
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return json({ error: "请求体必须是合法 JSON" }, 400);
+    }
+
+    try {
+      // 请求体的严格校验在 store 里(invalid_filter => 400),所有调用方同一套规则。
+      const pool = await store.updatePoolFilterRules(poolId, rawBody);
+      return json({ ok: true, pool: toPoolView(pool) });
+    } catch (e) {
+      const mapped = poolStoreErrorToResponse(e);
+      if (mapped) return mapped;
+      console.error("[pools] 修改池过滤规则失败:", e instanceof Error ? e.message : String(e));
+      return json({ error: "修改池过滤规则失败" }, 500);
     }
   }
 

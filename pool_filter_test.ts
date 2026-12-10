@@ -6,6 +6,7 @@ import {
   normalizeFilterRules,
   normalizeUrlFilterRules,
   shouldKeepUriByUrlFilter,
+  validatePoolFilterPatch,
 } from "./pool_filter.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -98,4 +99,19 @@ Deno.test("filterItemsByUrlRules: generic extractor works", () => {
   const r = filterItemsByUrlRules(items, { filterExclude: ["ss://*"] }, (x) => x.uri);
   eq(r.kept.map((x) => x.id), [2], "kept item");
   eq(r.removed.map((x) => x.id), [1], "removed item");
+});
+
+// ========== Issue #41: validatePoolFilterPatch ==========
+
+Deno.test("validatePoolFilterPatch:只给一侧时另一侧不出现在 patch 里", () => {
+  const v = validatePoolFilterPatch({ filterInclude: [" a ", "", "b"] });
+  if (!v.ok) throw new Error(v.error);
+  if (JSON.stringify(v.patch) !== JSON.stringify({ filterInclude: ["a", "b"] })) {
+    throw new Error(`patch 不对: ${JSON.stringify(v.patch)}`);
+  }
+});
+
+Deno.test("validatePoolFilterPatch:非字符串元素拒绝而不是静默丢掉", () => {
+  const v = validatePoolFilterPatch({ filterExclude: ["a", 1] });
+  if (v.ok) throw new Error("应拒绝");
 });
