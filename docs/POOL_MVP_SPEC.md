@@ -118,6 +118,10 @@
   (`all-filtered`)—— 时回退 KV,并记一条 `console.warn` 日志,内容含原因(`empty` / `all-filtered`),
   **不含节点 URI 和密钥**。KV 也为空时,输出与「无节点」一致(空订阅,不报 500)。
   合并顺序、去重、99 上限、鉴权、输出格式都不变。
+- paid-primary 新鲜度(Issue #53):付费节点以 KV 为准。`paid-primary` 最新节点的 `updated_at` 比 KV 的
+  `nodes_updated` 早超过 5 秒(`PAID_STALE_TOLERANCE_MS`)时 —— 包括 paid-primary 为空 —— 合并时用 KV 里未停用的节点
+  代替 paid-primary 这一份,其它池照常合并,并记一条 `[subscribe] paid-primary stale` 日志(只有数量)。KV 为空时不替换。
+  规则与 `GET /push` 的回退一致。
 
 ## 4.2 修改池的 URL 过滤规则:`PATCH /pools/{poolId}`(Issue #41)
 
