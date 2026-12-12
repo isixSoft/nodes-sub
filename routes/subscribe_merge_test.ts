@@ -1,5 +1,8 @@
 import { type MergePoolSource, mergeSubscribeNodeUris, resolveSubscribeNodes, SUBSCRIBE_MERGE_CAP } from "./subscribe.ts";
 import { renderFormat } from "../formats.ts";
+import { createPoolStore } from "../pool_store.ts";
+import { MemoryBackend, seedPool } from "../pool_store_memory.ts";
+import { mirrorLegacyPushToPaidPool, PAID_PRIMARY_POOL_ID, type PaidPoolWriter } from "../push_pool.ts";
 
 function eq(got: unknown, want: unknown, msg: string) {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -237,4 +240,157 @@ Deno.test("subscribe resolve (#57): pool load throws => KV nodes, warning has no
   eq(hits[0].includes("://"), false, "warning must not contain node URIs");
   eq(hits[0].includes("FAKE-SECRET-123"), false, "warning must not contain secrets from e.message");
   eq(hits[0].includes("Error"), true, "warning carries the exception type");
+});
+
+// ---- Issue #53: paid-primary 落后于 KV(镜像失败 / 池是空的)时,付费部分用 KV ----
+
+function decodeLines(b64: string): string[] {
+  return b64 ? atob(b64).split("\n").filter(Boolean) : [];
+}
+
+const T0 = Date.parse("2026-12-10T00:00:00Z");
+const KV_FRESH = {
+  content: "vless://kv-a@h1:443#kv-a\n#OFF# vless://kv-off@h2:443#off\ntrojan://kv-b@h3:443#kv-b",
+  updatedAt: T0 + 60_000,
+};
+const FREE_SRC: MergePoolSource = {
+  pool: { id: "free-published", priority: 100, enabled: true, subscribeEnabled: true },
+  nodes: [{ uri: "ss://free-1#free", uriHash: "f1", updatedAt: new Date(T0).toISOString() }],
+};
+
+Deno.test("subscribe resolve (#53): paid-primary older than KV => KV nodes replace the paid part, free kept", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        {
+          pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+          nodes: [{ uri: "vless://stale@old:443#stale", uriHash: "s", updatedAt: new Date(T0).toISOString() }],
+        },
+        FREE_SRC,
+      ], KV_NODES),
+      readKvSnapshot: () => Promise.resolve(KV_FRESH),
+    })
+  );
+  eq(
+    decodeLines(result),
+    ["vless://kv-a@h1:443#kv-a", "trojan://kv-b@h3:443#kv-b", "ss://free-1#free"],
+    "stale paid-primary replaced by KV (disabled #OFF# line dropped), free pool still merged after it",
+  );
+  const hits = warns.filter((w) => w.includes("paid-primary stale"));
+  eq(hits.length, 1, "one log line for the stale paid pool");
+  eq(hits.some((w) => w.includes("://")), false, "log must not contain node URIs");
+});
+
+Deno.test("subscribe resolve (#53): paid-primary empty but free has nodes => KV paid nodes still served", async () => {
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [] },
+        FREE_SRC,
+      ], KV_NODES),
+      readKvSnapshot: () => Promise.resolve(KV_FRESH),
+    })
+  );
+  eq(
+    decodeLines(result),
+    ["vless://kv-a@h1:443#kv-a", "trojan://kv-b@h3:443#kv-b", "ss://free-1#free"],
+    "empty paid-primary must not leave family with free nodes only",
+  );
+});
+
+Deno.test("subscribe resolve (#53): paid-primary up to date => pool nodes used as before", async () => {
+  const { result, warns } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        {
+          pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+          // 池比 KV 早 3 秒,在容差内(两边时钟不同源),不算落后
+          nodes: [{ uri: "vless://pool@p:443#pool", uriHash: "p", updatedAt: new Date(KV_FRESH.updatedAt - 3000).toISOString() }],
+        },
+        FREE_SRC,
+      ], KV_NODES),
+      readKvSnapshot: () => Promise.resolve(KV_FRESH),
+    })
+  );
+  eq(decodeLines(result), ["vless://pool@p:443#pool", "ss://free-1#free"], "fresh pool wins");
+  eq(warns.some((w) => w.includes("paid-primary stale")), false, "no stale log");
+});
+
+Deno.test("subscribe resolve (#53): KV empty => paid-primary kept even if older", async () => {
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      ...deps([
+        {
+          pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+          nodes: [{ uri: "vless://pool@p:443#pool", uriHash: "p", updatedAt: new Date(T0).toISOString() }],
+        },
+      ], ""),
+      readKvSnapshot: () => Promise.resolve({ content: "", updatedAt: T0 + 60_000 }),
+    })
+  );
+  eq(decodeLines(result), ["vless://pool@p:443#pool"], "never replace pool nodes with nothing");
+});
+
+// ---- Issue #53 根因复现:两种让「池启用但 paid-primary 为空」的路径,修复后订阅都不再丢付费节点 ----
+
+
+function seededStore() {
+  const backend = new MemoryBackend([]);
+  const store = createPoolStore(backend);
+  const seed = () => {
+    backend.pools.set("paid-primary", seedPool("paid-primary", 10));
+    backend.pools.set("free-published", seedPool("free-published", 100));
+  };
+  const loader = async (): Promise<MergePoolSource[] | null> => {
+    const pools = (await store.listPools()).filter((p) => p.enabled && p.subscribeEnabled);
+    if (pools.length === 0) return null;
+    const out: MergePoolSource[] = [];
+    for (const pool of pools) out.push({ pool, nodes: await store.listPoolNodes(pool.id, { enabledOnly: true }) });
+    return out;
+  };
+  return { backend, store, seed, loader };
+}
+
+const KV_27 = Array.from({ length: 27 }, (_, i) => `trojan://pw@paid-${i}.example.com:443#p${i}`).join("\n");
+
+Deno.test("#53 复现 H1:/push 先种池、再写 paid-primary 失败 => 池启用但为空;订阅仍给 KV 的 27 条", async () => {
+  const { store, seed, loader } = seededStore();
+  const writer: PaidPoolWriter = {
+    enabled: true,
+    ready: () => {
+      seed(); // initPools() 成功:3 个默认池已建好
+      return Promise.resolve();
+    },
+    replace: () => Promise.reject(new Error("neon timeout")), // 随后写节点失败
+  };
+  const mirrored = await mirrorLegacyPushToPaidPool(KV_27, { writer });
+  eq(mirrored.ok, false, "镜像失败(生产里只记一行 console.warn,POST 仍返回 200)");
+  eq((await store.listPools()).length, 2, "但池已经建好且启用");
+  eq((await store.listPoolNodes(PAID_PRIMARY_POOL_ID)).length, 0, "paid-primary 是空的");
+
+  // 再让免费池有 1 条:旧代码 + PR 38 下订阅只剩这 1 条免费节点
+  await store.replacePoolNodes("free-published", [{ uri: "ss://free@free-1.example.com:8388#free" }]);
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      loadPoolSources: loader,
+      readKvNodes: () => Promise.resolve(KV_27),
+      readKvSnapshot: () => Promise.resolve({ content: KV_27, updatedAt: Date.now() }),
+    })
+  );
+  const lines = decodeLines(result);
+  eq(lines.length, 28, "27 条付费(来自 KV) + 1 条免费");
+  eq(lines[27].includes("free-1.example.com"), true, "免费排在最后");
+});
+
+Deno.test("#53 复现 H2:单独跑 migrate:pools 只种空池 => 订阅仍给 KV 的 27 条", async () => {
+  const { seed, loader } = seededStore();
+  seed(); // = deno task migrate:pools(initPools,不写节点)
+  const { result } = await captureWarn(() =>
+    resolveSubscribeNodes({
+      loadPoolSources: loader,
+      readKvNodes: () => Promise.resolve(btoa(KV_27 + "\n")),
+      readKvSnapshot: () => Promise.resolve({ content: KV_27, updatedAt: Date.now() }),
+    })
+  );
+  eq(decodeLines(result).length, 27, "全部 27 条付费节点");
 });
