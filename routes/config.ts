@@ -1,6 +1,6 @@
 // routes/config.ts — 用季度 8 位 access code 换 Spigot 客户端配置。
 //
-// 契约见 Spigot 仓库 docs/CONFIG_AUTH_CODE.md：
+// 契约见本仓库 docs/CONFIG_AUTH_CODE.md：
 // - POST /config，body { "code": "ABCD2345" }
 // - 只返回白名单字段；任何失败不回显 code/key/异常细节
 // - 鉴权用 auth.ts 的 isValidCode()（季度码），不是 PUSH_KEY
