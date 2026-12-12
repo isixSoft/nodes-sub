@@ -599,6 +599,14 @@ def main():
 
     picked = round_robin(buckets, MAX_NODES)
 
+    # 把全局最好的那一个挪到第一位。round_robin 的第一条只是"第一个协议桶里最好的",
+    # 不一定是所有协议里最好的。Deno 的应急链接(/l/.../{tag}/1)取的就是列表第一条,
+    # 所以这一位必须是真正最好的那个。
+    if picked:
+        best = min(picked, key=lambda p: sort_key(p, stability))
+        picked.remove(best)
+        picked.insert(0, best)
+
     fresh_uris = []
     for p in picked:
         uri = BUILDERS[p["type"]](p)
