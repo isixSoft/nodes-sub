@@ -17,6 +17,9 @@ $env:ALLOW_DB_TESTS="1"
 
 deno task migrate:pools
 deno test -A --unstable-kv pool_store_db_test.ts routes/pools_db_test.ts
+
+# 免费池实测结果的 SQL(Issue #61):只写一个 example.invalid 假节点,结束时删掉
+deno test -A --unstable-kv free/store_checks_db_test.ts
 ```
 
 ## 说明
