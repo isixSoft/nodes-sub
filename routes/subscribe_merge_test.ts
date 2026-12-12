@@ -20,6 +20,16 @@ Deno.test("subscribe merge: priority ASC + id ASC, enabled+subscribeEnabled only
   eq(got, ["vless://paid", "vless://free"], "paid before free; disabled/subscribe-disabled excluded");
 });
 
+Deno.test("subscribe merge: equal priority tie-break by id ASC (deterministic)", () => {
+  const sources = [
+    { pool: { id: "z-pool", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [{ uri: "vless://z", uriHash: "z" }] },
+    { pool: { id: "a-pool", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [{ uri: "vless://a", uriHash: "a" }] },
+    { pool: { id: "m-pool", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [{ uri: "vless://m", uriHash: "m" }] },
+  ];
+  eq(mergeSubscribeNodeUris(sources), ["vless://a", "vless://m", "vless://z"], "same priority => id ASC");
+  eq(sources.map((s) => s.pool.id), ["z-pool", "a-pool", "m-pool"], "caller input order must not be mutated");
+});
+
 Deno.test("subscribe merge: dedupe by uri_hash primary wins and within pool", () => {
   const got = mergeSubscribeNodeUris([
     { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes: [
@@ -46,6 +56,25 @@ Deno.test("subscribe merge: caps at 99 after dedupe", () => {
   eq(got[0], "vless://n0", "first kept");
   eq(got[98], "vless://n98", "99th kept");
   eq(got.includes("vless://n99"), false, "100th dropped");
+});
+
+Deno.test("subscribe merge: cap 99 applied after cross-pool dedupe", () => {
+  eq(SUBSCRIBE_MERGE_CAP, 99, "spec 6.3 hard cap is 99");
+  const primary = Array.from({ length: 60 }, (_, i) => ({ uri: `vless://p${i}`, uriHash: `p${i}` }));
+  const freeUnique = Array.from({ length: 60 }, (_, i) => ({ uri: `vless://f${i}`, uriHash: `f${i}` }));
+  // Lower-priority duplicates must not consume the cap.
+  const freeDup = primary.slice(0, 20).map((n) => ({ uri: n.uri + "#dup", uriHash: n.uriHash }));
+  const got = mergeSubscribeNodeUris([
+    { pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true }, nodes: primary },
+    { pool: { id: "free-published", priority: 100, enabled: true, subscribeEnabled: true }, nodes: [...freeDup, ...freeUnique] },
+  ]);
+  eq(got.length, SUBSCRIBE_MERGE_CAP, "99 unique URIs kept");
+  eq(got[0], "vless://p0", "primary first");
+  eq(got[59], "vless://p59", "all primary nodes kept");
+  eq(got[60], "vless://f0", "free unique nodes fill remaining slots");
+  eq(got[98], "vless://f38", "cap lands on the 39th free unique node");
+  eq(got.includes("vless://f39"), false, "remaining unique free nodes dropped");
+  eq(new Set(got).size, 99, "output has no duplicate URIs");
 });
 
 Deno.test("subscribe merge: empty URL rules are a no-op (default off compatibility)", () => {
@@ -124,6 +153,62 @@ Deno.test("subscribe merge: filtered-out primary node does not claim uri_hash (l
     got,
     ["vless://paid-ok#paid", "vless://same#free-copy"],
     "excluded primary node must not block the free copy",
+  );
+});
+
+Deno.test("subscribe merge: include substring + exclude wildcard, case-insensitive", () => {
+  const got = mergeSubscribeNodeUris([
+    {
+      pool: {
+        id: "paid-primary",
+        priority: 10,
+        enabled: true,
+        subscribeEnabled: true,
+        filterInclude: ["EXAMPLE.com"], // plain substring
+        filterExclude: ["*bad-host*"], // wildcard
+      },
+      nodes: [
+        { uri: "vless://a@good.example.com:443#ok", uriHash: "ok" },
+        { uri: "VLESS://A@GOOD.EXAMPLE.COM:443#upper", uriHash: "upper" },
+        { uri: "vless://a@bad-host.example.com:443#bad", uriHash: "bad" },
+        { uri: "vless://a@other.net:443#other", uriHash: "other" },
+      ],
+    },
+  ]);
+  eq(
+    got,
+    ["vless://a@good.example.com:443#ok", "VLESS://A@GOOD.EXAMPLE.COM:443#upper"],
+    "substring include and wildcard exclude both case-insensitive",
+  );
+});
+
+Deno.test("subscribe merge: URL rules are per-pool (one pool does not filter another)", () => {
+  const got = mergeSubscribeNodeUris([
+    {
+      pool: { id: "paid-primary", priority: 10, enabled: true, subscribeEnabled: true },
+      nodes: [
+        { uri: "ss://paid@x:80#paid-ss", uriHash: "paid-ss" },
+        { uri: "vless://paid@y:443#paid-vless", uriHash: "paid-vless" },
+      ],
+    },
+    {
+      pool: {
+        id: "free-published",
+        priority: 100,
+        enabled: true,
+        subscribeEnabled: true,
+        filterExclude: ["ss://*"],
+      },
+      nodes: [
+        { uri: "ss://free@z:80#free-ss", uriHash: "free-ss" },
+        { uri: "vless://free@w:443#free-vless", uriHash: "free-vless" },
+      ],
+    },
+  ]);
+  eq(
+    got,
+    ["ss://paid@x:80#paid-ss", "vless://paid@y:443#paid-vless", "vless://free@w:443#free-vless"],
+    "paid ss kept (no rules); free uses only its own exclude rule",
   );
 });
 
