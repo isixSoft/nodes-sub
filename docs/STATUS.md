@@ -14,6 +14,9 @@
 | Issue | 内容 | 负责 | 状态 |
 | --- | --- | --- | --- |
 | #41 | `PATCH /pools/{poolId}` 修改池的 URL 过滤规则(规格见 POOL_MVP_SPEC 4.2) | Claude | PR 已开,待 owner 合并 + 线上冒烟 |
+| #42 | P-013 多池链路端到端测试(发布 → 合并 → /l 输出,内存后端,只加测试) | Claude | PR 已开,等 PR 36、38、45 先合 |
+| #43 | P-014 现有链路兼容回归测试(/config /push /free/* /l /switch 后台保存;无 DB + 内存池两种情况,只加测试) | Claude | PR 已开,等 PR 36、38、45、47 先合 |
+| #44 | 多池 MVP 上线手册 `docs/DEPLOY_POOL_MVP.md`(环境变量、Neon 建表/种子、上线顺序、冒烟 curl、回滚;只写文档) | Claude | PR 已开,等 PR 36、37、38、45、46、47、48 先合;按手册线上走一遍归 owner |
 
 ## 已知问题
 
