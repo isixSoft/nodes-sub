@@ -78,7 +78,7 @@ Clash Verge Rev 界面上那些"速度"是连接列表的实时流量显示,不�
 
 ## 三、自定义客户端(Spigot)
 
-**已经搬到独立仓库:[zhourg2010/Spigot](https://github.com/zhourg2010/Spigot)**
+**已经搬到独立仓库:[isixSoft/Spigot](https://github.com/isixSoft/Spigot)**
 (2026-08-27,用 `git subtree split` 抽出去的,历史都在)。本仓库里原来的 `client/` 目录和
 `.github/workflows/build-client.yml` 都已删除 —— 想翻旧代码的话,`git log -- client/` 还在。
 
