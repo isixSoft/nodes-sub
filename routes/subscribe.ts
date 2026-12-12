@@ -1,8 +1,8 @@
 import { appendLog, getDevice, getNodes, getServiceState, recordHit } from "../kv.ts";
 import { maybeFlush } from "../db.ts";
 import { NODE_CAP } from "../config.ts";
-import { FORMATS, renderFormat } from "../formats.ts";
-import { capNodeCount, stripDisabled } from "../protocol-filter.ts";
+import { FORMATS, formatOf, renderFormat, uriPrefixOf } from "../formats.ts";
+import { capNodeCount, decodeToLines, isMarkerLine, reencode, stripDisabled } from "../protocol-filter.ts";
 import { filterItemsByUrlRules, hasActiveUrlFilterRules } from "../pool_filter.ts";
 import { listPoolNodes, listPools, type PoolNode, type PoolRecord, poolStoreEnabled } from "../pool_store.ts";
 
@@ -35,7 +35,12 @@ export interface MergePoolSource {
  *   (default off: no rules => exact previous behavior)
  * - sort: priority ASC, id ASC
  * - dedupe: uri_hash, primary/pool-order wins; dedupe within same pool too
- * - cap: first SUBSCRIBE_MERGE_CAP URIs after dedupe
+ * - cap: first SUBSCRIBE_MERGE_CAP real URIs after dedupe
+ * - 时间戳标记节点("自我节点",@127.0.0.1:1)不算真节点:不参与 URL 过滤、不占上限,
+ *   统一放到最后。跟 KV 路径的 capNodeCount / filterAndReencode 同一个规矩。
+ *   以前它跟真节点一起数,Mac mini 推 100 条 + 标记、后台存 100 条 + 标记时,
+ *   第 99 条之后(含标记)全被砍掉:家人看不到更新时间,后台"更新于 … updated from web"
+ *   也就看不到,看起来像是改了没生效(2026-12-11 复现)。
  */
 export function mergeSubscribeNodeUris(sources: readonly MergePoolSource[], cap = SUBSCRIBE_MERGE_CAP): string[] {
   const pools = [...sources]
@@ -43,12 +48,20 @@ export function mergeSubscribeNodeUris(sources: readonly MergePoolSource[], cap 
     .sort((a, b) => a.pool.priority - b.pool.priority || a.pool.id.localeCompare(b.pool.id));
 
   const out: string[] = [];
+  const markers: string[] = [];
   const seen = new Set<string>();
   for (const source of pools) {
+    // 标记节点先摘出来,不让 URL 过滤规则把它当普通节点删掉。
+    const real = source.nodes.filter((n) => !isMarkerLine((n.uri ?? "").trim()));
+    for (const n of source.nodes) {
+      const uri = (n.uri ?? "").trim();
+      if (uri && isMarkerLine(uri) && markers.length === 0) markers.push(uri); // 只要第一条(主力池的)
+    }
     const nodes = hasActiveUrlFilterRules(source.pool)
-      ? filterItemsByUrlRules(source.nodes, source.pool, (n) => n.uri ?? "").kept
-      : source.nodes;
+      ? filterItemsByUrlRules(real, source.pool, (n) => n.uri ?? "").kept
+      : real;
     for (const node of nodes) {
+      if (out.length >= cap) break;
       const uri = (node.uri ?? "").trim();
       if (!uri) continue;
       // Dedupe key is uri_hash (primary wins). Missing hash is defensive fallback only.
@@ -56,10 +69,10 @@ export function mergeSubscribeNodeUris(sources: readonly MergePoolSource[], cap 
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(uri);
-      if (out.length >= cap) return out;
     }
   }
-  return out;
+  // 只有标记、没有真节点时返回空,让调用方照旧回退 KV(Issue #31 的语义不变)。
+  return out.length === 0 ? [] : [...out, ...markers];
 }
 
 /**
@@ -127,6 +140,26 @@ export async function resolveSubscribeNodes(deps: SubscribeNodeDeps = defaultSub
   return await deps.readKvNodes();
 }
 
+/**
+ * 应急链接(/l/{user}/{id}/{tag}/1,或不带标签的 /l/{user}/{id}/1):永远只给两条——
+ * 当前订阅列表里排第一的、这个格式能用的真节点,加上时间戳标记节点。
+ *
+ * "最好"就是列表第一条:Mac mini 每轮推送把它排出来的最优节点放在第一位
+ * (select_and_push.py:能解锁 Claude 的优先,再按实测速度/延迟);后台手动加的节点
+ * 会插到最前面,所以加完之后第一条就是手动加的那条。
+ * 节点来源跟普通链接完全一样(池合并,池不可用回退 KV),只是多一步挑选。
+ */
+export function pickEmergencyNodes(nodes: string, tag: string): string {
+  const lines = decodeToLines(nodes).filter((l) => !l.startsWith("#OFF# "));
+  const marker = lines.find(isMarkerLine);
+  const prefixes = formatOf(tag).protocols.map(uriPrefixOf);
+  const best = lines.find((l) => !isMarkerLine(l) && prefixes.some((p) => l.startsWith(p)));
+  return reencode([best, marker].filter((l): l is string => !!l));
+}
+
+/** /1 之外的第 5 段一律 404,不给探测留口子。 */
+export const EMERGENCY_SUFFIX = "1";
+
 export async function handleSubscribe(parts: string[], req: Request): Promise<Response> {
   // Service switch: return the same 404 shape before device checks (no leak).
   if (!(await getServiceState()).up) {
@@ -140,7 +173,15 @@ export async function handleSubscribe(parts: string[], req: Request): Promise<Re
     return new Response("Not Found", { status: 404 });
   }
 
-  const tag = parts[3] ? decodeURIComponent(parts[3]).toLowerCase() : "";
+  // parts = ["l", user, id] | [..., tag] | [..., tag, "1"] | [..., "1"](默认格式的应急链接)
+  let rest = parts.slice(3).map((p) => decodeURIComponent(p).toLowerCase());
+  let emergency = false;
+  if (rest.length > 0 && rest[rest.length - 1] === EMERGENCY_SUFFIX) {
+    emergency = true;
+    rest = rest.slice(0, -1);
+  }
+  if (rest.length > 1) return new Response("Not Found", { status: 404 });
+  const tag = rest[0] ?? "";
   if (tag && !FORMATS[tag]) {
     return new Response("Unknown client tag", { status: 404 });
   }
@@ -150,10 +191,12 @@ export async function handleSubscribe(parts: string[], req: Request): Promise<Re
   const ua = req.headers.get("user-agent") ?? "?";
   // Log after tag validation so invalid tag 404s are not recorded.
   const hwid = (req.headers.get("x-hwid") ?? "").trim().slice(0, 64);
-  appendLog(username, ip, ua, tag, hwid).then(() => maybeFlush()).catch(() => {});
+  const logTag = emergency ? (tag ? `${tag}/1` : "1") : tag;
+  appendLog(username, ip, ua, logTag, hwid).then(() => maybeFlush()).catch(() => {});
 
   // P-007: pool-based merge when available; fallback to legacy KV nodes for compatibility.
   const nodes = await resolveSubscribeNodes();
+  const fmt = tag || dev.format || "";
 
-  return renderFormat(tag || dev.format, nodes);
+  return renderFormat(fmt, emergency ? pickEmergencyNodes(nodes, fmt) : nodes);
 }
