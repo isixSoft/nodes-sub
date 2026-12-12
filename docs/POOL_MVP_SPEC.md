@@ -118,6 +118,10 @@
   (`all-filtered`)—— 时回退 KV,并记一条 `console.warn` 日志,内容含原因(`empty` / `all-filtered`),
   **不含节点 URI 和密钥**。KV 也为空时,输出与「无节点」一致(空订阅,不报 500)。
   合并顺序、去重、99 上限、鉴权、输出格式都不变。
+- 读池抛异常时的警告内容(Issue #57):只记一条固定文案
+  `[subscribe] pool merge failed (<类型>), fallback to KV`,`<类型>` 是异常的 `e.name`(如 `Error`、`TypeError`),
+  抛出的不是 `Error` 时写 `non-Error`。**不记异常消息(`e.message`)和堆栈**:数据库报错可能回显行内容,
+  里面可能有节点 URI 或密钥。回退行为不变。
 - paid-primary 新鲜度(Issue #53):付费节点以 KV 为准。`paid-primary` 最新节点的 `updated_at` 比 KV 的
   `nodes_updated` 早超过 5 秒(`PAID_STALE_TOLERANCE_MS`)时 —— 包括 paid-primary 为空 —— 合并时用 KV 里未停用的节点
   代替 paid-primary 这一份,其它池照常合并,并记一条 `[subscribe] paid-primary stale` 日志(只有数量)。KV 为空时不替换。

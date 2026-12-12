@@ -180,7 +180,10 @@ export async function mergeSubscribeNodesFromPools(
     }
     return merged;
   } catch (e) {
-    console.warn("[subscribe] pool merge failed, fallback to KV:", e instanceof Error ? e.message : String(e));
+    // Issue #57: fixed text + exception type only. Never log e.message/stack: DB errors may echo
+    // row contents (node URIs / secrets) into Deno Deploy logs.
+    const kind = e instanceof Error ? e.name : "non-Error";
+    console.warn(`[subscribe] pool merge failed (${kind}), fallback to KV`);
     return null;
   }
 }
