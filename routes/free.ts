@@ -143,21 +143,39 @@ export function freeStatusBody(
  *   days      只要最近几天还出现过的,默认 7
  *   format    uris(默认,每行一条分享链接) | base64(整段 base64,跟 /push 的格式一致) | json
  */
-export interface FreePoolDeps {
-  enabled: boolean;
-  getPool: typeof getPool;
-  checkRowsFor: (uriHashes: readonly string[]) => Promise<CheckRow[]>;
+
+/** Query shape passed to the pool reader. Exported only so tests can inject a fake store. */
+export interface FreePoolQuery {
+  limit: number;
+  perCred: number;
+  protos: string[];
+  freshDays: number;
 }
 
-const poolDeps: FreePoolDeps = {
+/**
+ * Injection seam for tests (same pattern as routes/subscribe.ts).
+ * Production always uses the default deps: real free_store + DATABASE_URL presence.
+ * `checkRowsFor` 缺省时 json 输出保持旧形状(不附实测字段)。
+ */
+export interface FreePoolDeps {
+  enabled: boolean;
+  getPool: (opts: FreePoolQuery) => Promise<readonly { uri: string; uriHash?: string }[]>;
+  checkRowsFor?: (uriHashes: readonly string[]) => Promise<CheckRow[]>;
+}
+
+const defaultFreePoolDeps: FreePoolDeps = {
   get enabled() {
     return freeStoreEnabled;
   },
-  getPool,
+  getPool: (opts) => getPool(opts),
   checkRowsFor,
 };
 
-export async function handleFreePool(req: Request, url: URL, deps: FreePoolDeps = poolDeps): Promise<Response> {
+export async function handleFreePool(
+  req: Request,
+  url: URL,
+  deps: FreePoolDeps = defaultFreePoolDeps,
+): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   const pushKey = await getPushKey();
   if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
@@ -179,8 +197,10 @@ export async function handleFreePool(req: Request, url: URL, deps: FreePoolDeps 
   const format = q.get("format") ?? "uris";
   if (format === "json") {
     // 实测字段(lastOk 等)只在 json 里有,见 docs/FREE_STATUS.md 的 Issue #61 一节
-    const checks = aggregateChecks(await deps.checkRowsFor(rows.map((r) => r.uriHash)));
-    return json({ count: rows.length, nodes: attachChecks(rows, checks) });
+    if (!deps.checkRowsFor) return json({ count: rows.length, nodes: rows });
+    const hashed = rows.map((r) => ({ ...r, uriHash: r.uriHash ?? "" }));
+    const checks = aggregateChecks(await deps.checkRowsFor(hashed.map((r) => r.uriHash).filter(Boolean)));
+    return json({ count: rows.length, nodes: attachChecks(hashed, checks) });
   }
 
   const text = rows.map((r) => r.uri).join("\n") + (rows.length ? "\n" : "");

@@ -255,6 +255,48 @@ Deno.test("P-008 发布路径:按池 include/exclude 过滤后再写库,计数�
   eq(await store.countPoolNodes(A), 2, "库里保留 keep1 + keep2");
 });
 
+Deno.test("P-008 隔离:发布过滤只按目标池规则生效,不改动其它池", async () => {
+  const backend = new MemoryBackend([A, B]);
+  const poolA = backend.pools.get(A);
+  const poolB = backend.pools.get(B);
+  if (!poolA || !poolB) throw new Error("seed pool missing");
+  poolA.filterInclude = ["*a-keep.com*"];
+  poolB.filterInclude = ["*b-keep.com*"];
+  const store = createPoolStore(backend);
+
+  // 同一个跨池 URI 在 A 被剔除、在 B 保留:规则取自各自的池。
+  await store.replacePoolNodes(A, [
+    { uri: "vless://x@a-keep.com:443#a", name: "a" },
+    { uri: "vless://x@b-keep.com:443#not-a", name: "not-a" },
+  ], { applyUrlFilter: true });
+  await store.replacePoolNodes(B, [
+    { uri: "vless://x@b-keep.com:443#b", name: "b" },
+    { uri: "vless://x@a-keep.com:443#not-b", name: "not-b" },
+  ], { applyUrlFilter: true });
+
+  eq((await store.listPoolNodes(A)).map((n) => n.name), ["a"], "A 只留自己规则命中的节点");
+  eq((await store.listPoolNodes(B)).map((n) => n.name), ["b"], "B 只留自己规则命中的节点");
+  eq(await store.countPoolNodes(A), 1, "A count=1");
+  eq(await store.countPoolNodes(B), 1, "B count=1");
+
+  // append A 使用 A 的规则,不能误用 B 的规则,也不能动 B。
+  const appendedA = await store.appendPoolNodes(A, [
+    { uri: "vless://x@b-keep.com:443#b-only", name: "b-only" },
+    { uri: "vless://x@a-keep.com:8443#a2", name: "a2" },
+  ], { applyUrlFilter: true });
+  eq([appendedA.filtered, appendedA.published], [1, 1], "A 按自己的 include 规则过滤");
+  eq((await store.listPoolNodes(A)).map((n) => n.name), ["a", "a2"], "A 追加成功");
+  eq((await store.listPoolNodes(B)).map((n) => n.name), ["b"], "B 不受 A 追加影响");
+
+  // append B 同理,不能改到 A。
+  await store.appendPoolNodes(B, [{ uri: "vless://x@b-keep.com:8443#b2", name: "b2" }], {
+    applyUrlFilter: true,
+  });
+  eq((await store.listPoolNodes(B)).map((n) => n.name), ["b", "b2"], "B 追加成功");
+  eq((await store.listPoolNodes(A)).map((n) => n.name), ["a", "a2"], "A 不受 B 追加影响");
+  eq(backend.writes, [`replace:${A}`, `replace:${B}`, `append:${A}`, `append:${B}`], "写操作只带目标 poolId");
+});
+
 Deno.test("P-008 过滤助手:默认原样返回,空/非法 uri 不计 filtered", () => {
   const rules = { filterInclude: ["*example.com*"], filterExclude: ["*bad*"] };
   const inputs: PoolNodeInput[] = [
