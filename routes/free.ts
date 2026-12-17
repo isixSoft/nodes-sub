@@ -113,16 +113,43 @@ export function freeStatusBody(stats: PoolStats | null, harvest: HarvestHealth, 
  *   days      只要最近几天还出现过的,默认 7
  *   format    uris(默认,每行一条分享链接) | base64(整段 base64,跟 /push 的格式一致) | json
  */
-export async function handleFreePool(req: Request, url: URL): Promise<Response> {
+
+/** Query shape passed to the pool reader. Exported only so tests can inject a fake store. */
+export interface FreePoolQuery {
+  limit: number;
+  perCred: number;
+  protos: string[];
+  freshDays: number;
+}
+
+/**
+ * Injection seam for tests (same pattern as routes/subscribe.ts).
+ * Production always uses the default deps: real free_store + DATABASE_URL presence.
+ */
+export interface FreePoolDeps {
+  enabled: boolean;
+  getPool: (opts: FreePoolQuery) => Promise<readonly { uri: string }[]>;
+}
+
+const defaultFreePoolDeps: FreePoolDeps = {
+  enabled: freeStoreEnabled,
+  getPool: (opts) => getPool(opts),
+};
+
+export async function handleFreePool(
+  req: Request,
+  url: URL,
+  deps: FreePoolDeps = defaultFreePoolDeps,
+): Promise<Response> {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   const pushKey = await getPushKey();
   if (!pushKey || token !== pushKey) return new Response("Unauthorized", { status: 401 });
-  if (!freeStoreEnabled) {
+  if (!deps.enabled) {
     return json({ error: "未配置 DATABASE_URL,免费池没有存储后端" }, 503);
   }
 
   const q = url.searchParams;
-  const rows = await getPool({
+  const rows = await deps.getPool({
     // 下限也要夹。原来只有 Math.min(…, 5000),负数会原样传进 SQL,
     // Postgres 对 LIMIT -5 是直接报错("LIMIT must not be negative")、整个接口 500。
     // 接口本身有 PUSH_KEY 鉴权,不是安全问题,但没道理让一个手滑的参数把接口打挂。
