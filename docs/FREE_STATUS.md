@@ -75,3 +75,68 @@ PUSH_KEY 与 `/push`、`/free/pool` 用的是同一个(环境变量或后台设�
 curl -s -H "Authorization: Bearer $PUSH_KEY" https://<你的域名>/free/status | jq '.harvest.state, .harvest.lastRunAt, .pool.total'
 curl -s -o /dev/null -w '%{http_code}\n' https://<你的域名>/free/status   # 不带 key → 401
 ```
+
+---
+
+# 客户端实测结果露出(Issue #61)
+
+> `free_check` 表(`POST /free/verify` 写入,只留最近 `CHECK_ROUNDS = 7` 轮)以前只写不读。
+> 这一节定义把它读出来的两处字段。**只新增字段,上面和 `/free/pool` 已有的字段名、含义、类型都不变**,
+> 不认识新字段的客户端照旧能用。`/free/verify` 的写入行为不变。
+> 实现:`free/checks.ts`(聚合纯函数)、`free/store.ts`(`checkRowsFor` 取原始行、`checkSummary`)、`routes/free.ts`。
+
+## `GET /free/pool?format=json`:每个节点多 4 个字段
+
+`nodes[]` 里每一项原有字段(`uriHash`、`uri`、`proto`、`name`、`server`、`port`、`endpointId`、`credId`、
+`sourceId`、`firstSeen`、`lastSeen`、`seenCount`)不变,另加:
+
+| 字段 | 类型 | 含义 | 从没测过时 |
+|---|---|---|---|
+| `lastOk` | boolean \| null | 这个节点**最近一次被测的那一轮**(保留轮次之内)是否通过 | `null` |
+| `lastLatencyMs` | number \| null | 同一轮的延迟(毫秒);那一轮没通过、或通过但没报延迟 → `null` | `null` |
+| `okRounds` | number | 保留的轮次里,这个节点通过了几轮 | `0` |
+| `checkedRounds` | number | 保留的轮次里,这个节点被测了几轮(≤ 7) | `0` |
+
+说明:
+
+- "最近一次被测的那一轮"按节点各自算:某一轮客户端没测到这个节点,不影响它的 `lastOk`,只是 `checkedRounds` 少计一轮。
+- 保留轮次之外的老结果已经被 `saveChecks` 删掉,不参与计算。
+- `format=uris` / `format=base64` 的输出不变(纯文本,没有地方放这些字段)。
+
+```jsonc
+{
+  "count": 2,
+  "nodes": [
+    { "uriHash": "<64 位十六进制>", "uri": "…", /* …原有字段… */
+      "lastOk": true, "lastLatencyMs": 240, "okRounds": 5, "checkedRounds": 6 },
+    { "uriHash": "<64 位十六进制>", "uri": "…", /* …原有字段… */
+      "lastOk": null, "lastLatencyMs": null, "okRounds": 0, "checkedRounds": 0 }  // 从没测过
+  ]
+}
+```
+
+## `GET /free/status`:多一个顶层字段 `checks`
+
+`harvest`、`pool`、`at` 不变。`checks` 来自 `checkSummary()`(按轮聚合 `free_check`):
+
+```jsonc
+"checks": {
+  "keepRounds": 7,          // 服务端保留几轮(CHECK_ROUNDS)
+  "latestRound": 42,        // 最新一轮的轮号;一轮都没有时为 0
+  "rounds": [               // 每轮一行,新的在前,最多 keepRounds 行;一轮都没有时为 []
+    { "round": 42, "ts": "12-09 11:20", "total": 812, "ok": 133,
+      "passRate": 0.164,    // ok / total,保留 3 位小数;total 为 0 时为 null
+      "medianMs": 310 }     // 通过且有延迟的节点的中位延迟(percentile_disc 0.5);没有这样的节点时为 null
+  ]
+}
+```
+
+- `ts` 是该轮最后一条结果的时间,格式 `MM-DD HH24:MI`(数据库时区),跟后台面板的写法一致。
+- `checks` 同样**不含任何节点 URI**,上面「响应里不出现 `://`」的约定照旧成立。
+
+## 用法(PowerShell)
+
+```powershell
+curl.exe -s -H "Authorization: Bearer $env:NODES_PUSH_KEY" "$env:NODES_BASE/free/status"
+curl.exe -s -H "Authorization: Bearer $env:NODES_PUSH_KEY" "$env:NODES_BASE/free/pool?format=json&limit=3"
+```
