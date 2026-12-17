@@ -8,9 +8,14 @@ import { b64decode } from "./singbox.ts";
 // 时间戳假节点(select_and_push.py 追加的,指向 127.0.0.1:1,连不通,纯粹告诉家人
 // "这批是什么时候推的")。截断节点数量时要把它单独摘出来,截完之后再放回末尾,
 // 不能被当成普通节点一起被数量上限砍掉——不然被截断的链接就再也看不到更新时间了。
-const MARKER_RE = /@127\.0\.0\.1:1[/?]/;
+export const MARKER_RE = /@127\.0\.0\.1:1[/?]/;
 
-function decodeToLines(raw: string): string[] {
+/** 是不是时间戳标记节点("自我节点")。 */
+export function isMarkerLine(line: string): boolean {
+  return MARKER_RE.test(line);
+}
+
+export function decodeToLines(raw: string): string[] {
   let text = raw.trim();
   if (!/(vmess|vless|trojan|anytls|ss|ssr):\/\//i.test(text)) {
     const dec = b64decode(text);
@@ -19,7 +24,7 @@ function decodeToLines(raw: string): string[] {
   return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 }
 
-function reencode(lines: string[]): string {
+export function reencode(lines: string[]): string {
   const joined = lines.join("\n") + (lines.length ? "\n" : "");
   // 节点 URI 全部是百分号编码过的 ASCII,btoa 可以直接用,不需要处理多字节字符。
   return btoa(joined);

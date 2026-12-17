@@ -102,7 +102,7 @@ Clash Verge Rev 界面上那些"速度"是连接列表的实时流量显示,不�
 
 ```
 main.ts                 路由分派
-routes/subscribe.ts     订阅出口:/l/{user}/{id}[/{格式后缀}]
+routes/subscribe.ts     订阅出口:/l/{user}/{id}[/{格式后缀}][/1 应急]
 routes/push.ts          接收本地推送
 formats.ts              **格式登记表**:格式 → 渲染器 + 支持的客户端 + 支持的协议
 clash.ts                → Clash / mihomo YAML
@@ -141,6 +141,12 @@ routes/free.ts          免费池的后台面板 + 给本地端拉候选的接�
 | `/v2box` | base64 去掉 anytls。**V2Box 必须用这条**,它不支持 anytls。后台里挂在 `/base64` 那一行下面 |
 | `/openclash` | 输出与 `/clash` 完全一致的别名 |
 | `/v2rayn` | 输出与 `/base64` 完全一致的别名 |
+
+**应急链接 `/1`**:在任意链接末尾加 `/1`(例如 `/l/{用户名}/{id}/clash/1`,不带后缀的默认链接是
+`/l/{用户名}/{id}/1`),输出格式不变,但永远只给两条:当前列表里排第一、且这个格式能用的真节点,
+加上时间戳节点。"排第一"= Mac mini 那轮排出来最好的那个(能解锁 Claude 优先,再按实测速度/延迟);
+后台手动加的节点会插到最前面,所以加完之后应急链接给的就是手动加的那条。
+Surge / QX / Loon 本来就把时间戳写成配置里的注释行,所以这三种只看得到 1 个节点 + 注释里的时间。
 
 **Karing 用哪条**:它是 sing-box 内核的客户端,虽然也能读 clash 订阅,但官方说明写的是
 "完全支持 `clash` 配置,**部分支持** `clash.meta` 配置"——我们的 clash 输出用了
