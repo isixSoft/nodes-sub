@@ -11,7 +11,7 @@ import { handleFallback } from "./routes/fallback.ts";
 import { handleTools } from "./routes/tools.ts";
 import { handlePush } from "./routes/push.ts";
 import { handleSwitch } from "./routes/switch.ts";
-import { handleFreeAdmin, handleFreePool, handleFreeVerify } from "./routes/free.ts";
+import { handleFreeAdmin, handleFreePool, handleFreeStatus, handleFreeVerify } from "./routes/free.ts";
 import { handleConfig } from "./routes/config.ts";
 import { handlePools } from "./routes/pools.ts";
 import { harvestAll } from "./free/harvest.ts";
@@ -24,9 +24,9 @@ Deno.serve(async (req: Request) => {
   // 换季后首次访问触发发码邮件(尽力而为,不阻塞)
   maybeSendQuarterEmail().catch(() => {});
 
-  // 订阅:/l/{username}/{id}[/{clientTag}]
+  // 订阅:/l/{username}/{id}[/{clientTag}][/1](末尾 /1 = 应急链接,只给最好的一条 + 时间戳)
   const parts = path.split("/").filter(Boolean);
-  if (parts[0] === "l" && (parts.length === 3 || parts.length === 4)) {
+  if (parts[0] === "l" && parts.length >= 3 && parts.length <= 5) {
     return await handleSubscribe(parts, req);
   }
 
@@ -78,6 +78,11 @@ Deno.serve(async (req: Request) => {
   // 免费节点池:给本地实测端拉候选(PUSH_KEY 鉴权)
   if (path === "/free/pool") {
     return await handleFreePool(req, url);
+  }
+
+  // 免费节点池:定时抓取是否正常(PUSH_KEY 鉴权)
+  if (path === "/free/status") {
+    return await handleFreeStatus(req);
   }
 
   // 免费节点池:收客户端实测回来的一轮结果(PUSH_KEY 鉴权)。

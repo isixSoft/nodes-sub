@@ -41,6 +41,25 @@ Deno.test("没有 PUSH_KEY 或者对不上 → 401", async () => {
   assertEq(await statusOf({ results: [] }, "wrong-key"), 401, "钥匙不对必须 401");
 });
 
+Deno.test("完全没有 Authorization 头 → 401,且先于方法与请求体校验", async () => {
+  // 401 先于 405/400:没钥匙的人不该从状态码看出“这个接口只收 POST”或
+  // “请求体格式对不对”。
+  const post = new Request("http://x/free/verify", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ results: [] }),
+  });
+  const postRes = await handleFreeVerify(post);
+  if (!post.bodyUsed) await post.body?.cancel();
+  await postRes.body?.cancel();
+  assertEq(postRes.status, 401, "POST 没钥匙");
+
+  const get = new Request("http://x/free/verify", { method: "GET" });
+  const getRes = await handleFreeVerify(get);
+  await getRes.body?.cancel();
+  assertEq(getRes.status, 401, "GET 没钥匙也是 401,而不是 405");
+});
+
 // 下面这些都带对的钥匙。没配 PUSH_KEY 的环境里一律 401,那样测不出东西,跳过。
 const keyed = KEY ? Deno.test : Deno.test.ignore;
 

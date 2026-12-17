@@ -20,6 +20,7 @@
 // 只是不落库。跟 db.ts 的降级策略一致,不会因为免费池把订阅主链路带崩。
 
 import { neon } from "jsr:@neon/serverless";
+import type { HarvestRow } from "./health.ts";
 
 const DATABASE_URL = Deno.env.get("DATABASE_URL") ?? "";
 export const freeStoreEnabled = !!DATABASE_URL;
@@ -138,6 +139,23 @@ export async function upsertNodes(nodes: FreeNode[]): Promise<number> {
     n += b.length;
   }
   return n;
+}
+
+/** 最近的抓取记录(ISO 时间),给 health.ts 判断定时任务是否正常。 */
+export async function recentHarvestRows(limit = 200): Promise<HarvestRow[]> {
+  if (!sql) return [];
+  await ensureTables();
+  const rows = await sql`
+    SELECT ts, source_id, ok, parsed, kept, err
+    FROM free_harvest ORDER BY ts DESC LIMIT ${limit}`;
+  return (rows as Record<string, unknown>[]).map((r) => ({
+    ts: new Date(r.ts as string).toISOString(),
+    source: String(r.source_id),
+    ok: Boolean(r.ok),
+    parsed: Number(r.parsed),
+    kept: Number(r.kept),
+    err: String(r.err ?? ""),
+  }));
 }
 
 export async function recordHarvest(
